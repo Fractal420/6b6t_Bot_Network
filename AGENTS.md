@@ -17,6 +17,10 @@ npm run dev              # interactive shell
 There is no bundler step; the bot runs straight from TypeScript via `tsx`. `npm run build` only typechecks,
 so a green build proves types, not runtime behaviour. Run `npm test` as well.
 
+## Git
+
+- Commit every change and push it to `master`.
+
 ## Architecture
 
 ```
