@@ -96,8 +96,8 @@ export interface FractalConfig {
 export function loadConfig(overrides: Partial<FractalConfig> = {}): FractalConfig {
   const authRaw = envString("MC_AUTH", "offline").toLowerCase();
   const config: FractalConfig = {
-    host: envString("MC_HOST", "alt3.6b6t.org"),
-    hosts: (envString("MC_HOSTS", "") || envString("MC_HOST", "alt3.6b6t.org"))
+    host: envString("MC_HOST", "bots.6b6t.org"),
+    hosts: (envString("MC_HOSTS", "") || envString("MC_HOST", "bots.6b6t.org"))
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),

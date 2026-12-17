@@ -2626,7 +2626,7 @@ export class FractalBot extends EventEmitter {
       ? this.config.hosts
       : [this.config.host]
     ).filter(Boolean);
-    return list.length ? list : ["alt3.6b6t.org"];
+    return list.length ? list : ["bots.6b6t.org"];
   }
 
   private currentHost(): string {

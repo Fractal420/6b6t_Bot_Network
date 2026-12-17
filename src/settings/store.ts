@@ -82,8 +82,8 @@ export interface SettingsDocument {
 }
 
 const DEFAULT_VALUES: SettingsMap = {
-  MC_HOST: "alt3.6b6t.org",
-  MC_HOSTS: "alt3.6b6t.org,alt.6b6t.org,alt4.6b6t.org,alt5.6b6t.org,alt2.6b6t.org",
+  MC_HOST: "bots.6b6t.org",
+  MC_HOSTS: "bots.6b6t.org,alt3.6b6t.org,alt.6b6t.org,alt4.6b6t.org,alt5.6b6t.org,alt2.6b6t.org",
   MC_PORT: "25565",
   MC_USERNAME: "",
   MC_PASSWORD: "",
