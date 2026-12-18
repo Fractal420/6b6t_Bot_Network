@@ -532,6 +532,7 @@ async function dispatch(
         return { ok: true, data: bot.getStatus() };
       case "leave":
         await bot.leave(request.reason);
+        if (push && botId) void push.clearCaptcha(botId).catch(() => {});
         return { ok: true, data: bot.getStatus() };
       case "reconnect":
         await bot.reconnect();

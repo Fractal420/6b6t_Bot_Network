@@ -664,12 +664,24 @@ export class FractalBot extends EventEmitter {
     this.connect();
   }
 
+  /** Forget the last kick/captcha fields (login succeeded or Online turned off). */
+  private clearKickState(): void {
+    this.lastKick = undefined;
+    this.lastKickKind = undefined;
+    this.lastKickHint = undefined;
+    this.lastKickLinks = [];
+    this.lastVerificationCode = undefined;
+  }
+
   async leave(reason = "leave"): Promise<void> {
     this.leaving = true;
     this.autoReconnect = false;
     this.clearReconnect();
+    // Online off / stop must remove captcha alerts from status and the dashboard.
+    this.clearKickState();
     await this.disconnectInternal(reason);
     this.setPhase("idle");
+    this.emit("status", this.getStatus());
   }
 
   async reconnect(): Promise<void> {
@@ -2045,11 +2057,7 @@ export class FractalBot extends EventEmitter {
       if (this.authenticated) return;
       this.authenticated = true;
       // Login succeeded: forget the old captcha kick so a new one alerts again.
-      this.lastKick = undefined;
-      this.lastKickKind = undefined;
-      this.lastKickHint = undefined;
-      this.lastKickLinks = [];
-      this.lastVerificationCode = undefined;
+      this.clearKickState();
       log.info(`Authenticated (${reason})`);
       this.emit("authenticated");
       this.emit("status", this.getStatus());

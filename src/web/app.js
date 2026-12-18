@@ -22,6 +22,8 @@ let pushActive = false;
 let pushEndpoint = "";
 let pushReady = Promise.resolve(false);
 const CAPTCHA_NOTIFIED_STORE = "fractal.captchaNotified";
+/** Bots where the user turned Online off: ignore stale captcha status until a new kick/login. */
+const captchaSuppressed = new Set();
 let fleetState = null;
 /**
  * Selected profile is per browser tab:
@@ -240,12 +242,13 @@ function renderAlerts(data) {
   const bar = document.getElementById("alerts-bar");
   if (!bar) return;
   const alerts = [];
-  if (data.lastKickKind === "captcha" || (data.lastKickLinks && data.lastKickLinks.length)) {
+  const suppress = captchaSuppressed.has(data.botId || selectedBotId || "active");
+  if (!suppress && (data.lastKickKind === "captcha" || (data.lastKickLinks && data.lastKickLinks.length))) {
     alerts.push({
       tone: "critical",
       text: `Captcha${data.lastVerificationCode ? ` code ${data.lastVerificationCode}` : ""} — solve and rejoin`,
     });
-  } else if (data.lastKickKind === "rate-limit") {
+  } else if (!suppress && data.lastKickKind === "rate-limit") {
     alerts.push({ tone: "warn", text: "Rate-limit kick — backing off before reconnect" });
   }
   if (data.phase === "disconnected" || data.phase === "reconnecting") {
@@ -261,7 +264,7 @@ function renderAlerts(data) {
   // Fleet-level: any bot with captcha from fleet state
   if (fleetState?.bots) {
     for (const b of fleetState.bots) {
-      if (b.bot?.lastKickKind === "captcha") {
+      if (b.bot?.lastKickKind === "captcha" && !captchaSuppressed.has(b.id)) {
         alerts.push({ tone: "critical", text: `${b.username}: captcha` });
       }
     }
@@ -292,7 +295,8 @@ function renderOpsStrip(data) {
   const waypoints = m.waypoints ?? "—";
   const fleetN = fleetState?.bots?.length ?? 0;
   const online = fleetState?.bots?.filter((b) => b.running || b.bot?.connected).length ?? (data.connected ? 1 : 0);
-  const kick = data.lastKickKind || "none";
+  const suppressKick = captchaSuppressed.has(data.botId || selectedBotId || "active");
+  const kick = suppressKick && data.lastKickKind === "captcha" ? "none" : data.lastKickKind || "none";
   el.textContent = [
     `fleet ${online}/${fleetN}`,
     `phase ${data.phase || "—"}`,
@@ -375,16 +379,21 @@ function renderStatus(data) {
     }
   }
 
-  if (data.lastKickKind === "captcha" || (data.lastKickLinks && data.lastKickLinks.length)) {
+  const statusBotId = data.botId || selectedBotId || "active";
+  const hasCaptcha =
+    data.lastKickKind === "captcha" || Boolean(data.lastKickLinks && data.lastKickLinks.length);
+  if (hasCaptcha && !captchaSuppressed.has(statusBotId)) {
     showCaptchaBanner(
       data.lastKick || "Captcha / anti-bot kick",
       data.lastKickLinks || [],
       data.lastKickKind || "captcha",
       data.lastVerificationCode || "",
     );
+  } else if (hasCaptcha && captchaSuppressed.has(statusBotId)) {
+    hideCaptchaBanner();
   } else if (data.phase === "in_game") {
     // Logged in: forget the old captcha alert. A new kick will alert again.
-    const botId = data.botId || selectedBotId || "active";
+    const botId = statusBotId;
     const bannerHidden = document.getElementById("captcha-banner")?.hidden !== false;
     if (!bannerHidden || lastCaptchaKey || lastNotifiedCaptchaKey) {
       clearCaptchaNotifications(botId);
@@ -2698,6 +2707,8 @@ function connectEvents() {
       const code = typeof data === "object" && data?.verificationCode ? String(data.verificationCode) : "";
       push("err", `kicked (${kind}): ${reason}${code ? ` code=${code}` : ""}`, links);
       if (kind === "captcha" || links.length > 0) {
+        const kickBotId = eventBotId(msg.data) || selectedBotId || "active";
+        captchaSuppressed.delete(kickBotId);
         showCaptchaBanner(reason, links, kind, code);
       }
     }
@@ -2711,7 +2722,9 @@ function connectEvents() {
       push("sys", "authenticated");
       hideMsaCodeBanner();
       // Logged in: forget the old captcha alert; a new kick will alert again.
-      clearCaptchaNotifications(eventBotId(msg.data) || selectedBotId || "active");
+      const authBotId = eventBotId(msg.data) || selectedBotId || "active";
+      captchaSuppressed.delete(authBotId);
+      clearCaptchaNotifications(authBotId);
     }
     if (msg.event === "msaCode") {
       if (!isActiveBotEvent(msg.data)) return;
@@ -5095,7 +5108,10 @@ document.addEventListener("change", (e) => {
       patch.mapMode = mode;
     }
     // Online off: clear captcha alerts here (the server clears them on all devices too).
-    if (feat === "online" && !t.checked) clearCaptchaNotifications(botId);
+    if (feat === "online" && !t.checked) {
+      captchaSuppressed.add(botId);
+      clearCaptchaNotifications(botId);
+    }
     void (async () => {
       await applyFeaturePatch(botId, patch);
       // Online includes auto-reconnect; never clear auto-lobby preference
