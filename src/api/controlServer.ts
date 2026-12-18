@@ -233,6 +233,10 @@ export function startControlServer(
   fleet.on("fleet", (data) => forward("fleet", data));
   // Background push delivery (browser closed / phone asleep)
   fleet.on("botEvent", (payload: { id: string; event: string; args: unknown[] }) => {
+    if (payload.event === "authenticated") {
+      // Logged in again: forget the pending captcha so the next kick pushes again.
+      push.resetCaptchaState(payload.id);
+    }
     if (payload.event === "kicked") {
       const kick = payload.args[0] as
         | { reason?: string; kind?: string; links?: string[]; verificationCode?: string }
@@ -451,6 +455,7 @@ async function dispatch(
     }
     if (request.action === "fleetRemoveAccount") {
       fleet.deleteAccount(request.id);
+      void push?.clearCaptcha(request.id).catch(() => {});
       return { ok: true, data: fleet.getFleetStatus() };
     }
     if (request.action === "fleetStart") {
@@ -468,6 +473,7 @@ async function dispatch(
     }
     if (request.action === "fleetStop") {
       const msg = await fleet.stopBot(request.id);
+      void push?.clearCaptcha(request.id).catch(() => {});
       return { ok: true, data: { result: msg, fleet: fleet.getFleetStatus() } };
     }
     if (request.action === "fleetStartAll") {
@@ -475,15 +481,21 @@ async function dispatch(
       return { ok: true, data: { results, fleet: fleet.getFleetStatus() } };
     }
     if (request.action === "fleetStopAll") {
+      const ids = fleet.getFleetStatus().bots.map((b) => b.id);
       await fleet.stopAll();
+      for (const id of ids) void push?.clearCaptcha(id).catch(() => {});
       return { ok: true, data: fleet.getFleetStatus() };
     }
     if (request.action === "fleetSetTask") {
       const msg = await fleet.setTask(request.id, request.task, request.taskOptions);
+      if (request.task === "leave") void push?.clearCaptcha(request.id).catch(() => {});
       return { ok: true, data: { result: msg, fleet: fleet.getFleetStatus() } };
     }
     if (request.action === "fleetSetFeatures") {
       const msg = await fleet.setFeatures(request.id, request.features || {});
+      if (request.features?.online === false) {
+        void push?.clearCaptcha(request.id).catch(() => {});
+      }
       return { ok: true, data: { result: msg, fleet: fleet.getFleetStatus() } };
     }
     if (request.action === "fleetSetAnnouncements") {

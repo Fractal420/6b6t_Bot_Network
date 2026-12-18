@@ -2044,8 +2044,15 @@ export class FractalBot extends EventEmitter {
       if (generation !== this.joinGeneration) return;
       if (this.authenticated) return;
       this.authenticated = true;
+      // Login succeeded: forget the old captcha kick so a new one alerts again.
+      this.lastKick = undefined;
+      this.lastKickKind = undefined;
+      this.lastKickHint = undefined;
+      this.lastKickLinks = [];
+      this.lastVerificationCode = undefined;
       log.info(`Authenticated (${reason})`);
       this.emit("authenticated");
+      this.emit("status", this.getStatus());
       this.refreshWorld("authenticated");
       // Offline accounts often still have physics paused after /login — enable
       // before lobby portal walk so the first approach is not a half-turn stall.

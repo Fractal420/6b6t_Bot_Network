@@ -7,6 +7,20 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function captchaTagMatches(tag, want) {
+  const t = String(tag || "");
+  if (!want || want === "fractal-captcha") return t.startsWith("fractal-captcha");
+  return t === want;
+}
+
+function closeNotifications(match) {
+  return self.registration.getNotifications().then((list) => {
+    for (const n of list) {
+      if (match(n)) n.close();
+    }
+  });
+}
+
 function buildNotification(data) {
   const type = data.type || "detection";
   const isCaptcha = type === "captcha";
@@ -69,6 +83,10 @@ self.addEventListener("message", (event) => {
   if (data.type === "detection-notify") {
     const { title, options } = buildNotification({ ...data, type: "detection" });
     event.waitUntil(self.registration.showNotification(title, options));
+    return;
+  }
+  if (data.type === "clear-captcha") {
+    event.waitUntil(closeNotifications((n) => captchaTagMatches(n.tag, data.tag || "")));
   }
 });
 
@@ -83,6 +101,12 @@ self.addEventListener("push", (event) => {
   if (!data || typeof data !== "object") data = {};
   event.waitUntil(
     (async () => {
+      // Online was turned off (or the alert was cleared): close captcha notifications.
+      if (data.type === "clear") {
+        const want = data.tag || "";
+        await closeNotifications((n) => captchaTagMatches(n.tag, want));
+        return;
+      }
       // Detection alerts honour "only when background" — a visible tab handles those in-page.
       if (data.type === "detection" && data.onlyHidden !== false) {
         const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

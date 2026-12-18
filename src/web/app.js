@@ -16,9 +16,12 @@ let lastControl = "";
 let lastFaultAt = "";
 let lastCaptchaKey = "";
 let lastNotifiedCaptchaKey = "";
+let lastLocalCaptchaNotification = null;
 let swRegistration = null;
 let pushActive = false;
 let pushEndpoint = "";
+let pushReady = Promise.resolve(false);
+const CAPTCHA_NOTIFIED_STORE = "fractal.captchaNotified";
 let fleetState = null;
 /**
  * Selected profile is per browser tab:
@@ -380,7 +383,14 @@ function renderStatus(data) {
       data.lastVerificationCode || "",
     );
   } else if (data.phase === "in_game") {
-    hideCaptchaBanner();
+    // Logged in: forget the old captcha alert. A new kick will alert again.
+    const botId = data.botId || selectedBotId || "active";
+    const bannerHidden = document.getElementById("captcha-banner")?.hidden !== false;
+    if (!bannerHidden || lastCaptchaKey || lastNotifiedCaptchaKey) {
+      clearCaptchaNotifications(botId);
+    } else {
+      forgetCaptchaNotified(botId);
+    }
   }
 
   renderJobs(data);
@@ -435,13 +445,80 @@ function showCaptchaBanner(reason, links = [], kind = "captcha", verificationCod
   }
 
   banner.hidden = false;
-  notifyCaptcha(reason, list, verificationCode);
+  notifyCaptcha(status?.botId || selectedBotId || "active", reason, list, verificationCode);
 }
 
 function hideCaptchaBanner() {
   const banner = document.getElementById("captcha-banner");
   if (banner) banner.hidden = true;
   lastCaptchaKey = "";
+}
+
+function captchaTag(botId) {
+  return `fractal-captcha-${botId || "active"}`;
+}
+
+function readCaptchaNotifiedMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CAPTCHA_NOTIFIED_STORE) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function forgetCaptchaNotified(botId) {
+  try {
+    const map = readCaptchaNotifiedMap();
+    const id = botId || "active";
+    if (!(id in map)) return;
+    delete map[id];
+    localStorage.setItem(CAPTCHA_NOTIFIED_STORE, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function markCaptchaNotified(botId, key) {
+  const id = botId || "active";
+  lastNotifiedCaptchaKey = `${id}|${key}`;
+  try {
+    const map = readCaptchaNotifiedMap();
+    map[id] = key;
+    localStorage.setItem(CAPTCHA_NOTIFIED_STORE, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function captchaAlreadyNotified(botId, key) {
+  const id = botId || "active";
+  if (lastNotifiedCaptchaKey === `${id}|${key}`) return true;
+  return readCaptchaNotifiedMap()[id] === key;
+}
+
+/** Hide the banner, close local notifications and forget the dedupe key. */
+function clearCaptchaNotifications(botId) {
+  hideCaptchaBanner();
+  lastNotifiedCaptchaKey = "";
+  forgetCaptchaNotified(botId || "active");
+  const msg = { type: "clear-captcha", tag: captchaTag(botId) };
+  try {
+    swRegistration?.active?.postMessage(msg);
+  } catch {
+    /* ignore */
+  }
+  try {
+    navigator.serviceWorker?.controller?.postMessage(msg);
+  } catch {
+    /* ignore */
+  }
+  try {
+    lastLocalCaptchaNotification?.close?.();
+  } catch {
+    /* ignore */
+  }
+  lastLocalCaptchaNotification = null;
 }
 
 /** Locks so status/fleet refresh cannot flip Connection switches after a manual change. */
@@ -502,7 +579,7 @@ async function ensureNotificationPermission() {
   }
   if (Notification.permission === "granted") {
     setNotifyPref(true);
-    void syncPushSubscription();
+    pushReady = syncPushSubscription();
     return true;
   }
   if (Notification.permission === "denied") {
@@ -516,7 +593,7 @@ async function ensureNotificationPermission() {
     if (result === "granted") {
       setNotifyPref(true);
       push("sys", "Notifications enabled — captcha kicks will alert this device");
-      void syncPushSubscription();
+      pushReady = syncPushSubscription();
       return true;
     }
     push("err", "Notification permission was not granted");
@@ -633,58 +710,75 @@ async function syncPushPrefs() {
   }
 }
 
-function notifyCaptcha(reason, links = [], verificationCode = "") {
+function notifyCaptcha(botId, reason, links = [], verificationCode = "") {
   if (!notifyPrefEnabled()) return;
   if (!("Notification" in window) || Notification.permission !== "granted") return;
-  // Background push handles this when subscribed (works with browser closed).
-  if (pushActive) return;
-
+  const id = botId || "active";
   const key = `${reason}|${(links || []).join("|")}|${verificationCode || ""}`;
-  if (key && key === lastNotifiedCaptchaKey) return;
-  lastNotifiedCaptchaKey = key;
+  // A refresh must not alert again for the same captcha that is still waiting.
+  if (key && captchaAlreadyNotified(id, key)) return;
+  const tag = captchaTag(id);
 
-  const link = Array.isArray(links) && links.length ? links[0] : null;
-  const title = "6b6t captcha — action needed";
-  const codeLine = verificationCode ? `Code: ${verificationCode}\n` : "";
-  const body = link
-    ? `${codeLine}${String(reason || "Solve captcha").slice(0, 100)}\n${link}`
-    : `${codeLine}${String(reason || "Solve the captcha with a normal client, then rejoin.").slice(0, 160)}`;
+  void (async () => {
+    // Wait for the first push sync so a refresh does not double-notify.
+    try {
+      await pushReady;
+    } catch {
+      /* ignore */
+    }
+    // Background push handles this when subscribed (works with browser closed).
+    if (pushActive) {
+      if (key) markCaptchaNotified(id, key);
+      return;
+    }
+    if (key) markCaptchaNotified(id, key);
 
-  // Prefer service worker notification (works better when tab is backgrounded / on mobile)
-  if (swRegistration?.active) {
-    swRegistration.active.postMessage({
-      type: "captcha-notify",
-      title,
-      body,
-      link,
-    });
-    return;
-  }
-  if (navigator.serviceWorker?.controller) {
-    navigator.serviceWorker.controller.postMessage({
-      type: "captcha-notify",
-      title,
-      body,
-      link,
-    });
-    return;
-  }
+    // Keep an existing notification for this captcha (for example from a server push).
+    try {
+      const reg = swRegistration || (await navigator.serviceWorker?.ready);
+      if (reg?.getNotifications) {
+        const existing = await reg.getNotifications({ tag });
+        if (existing.length) return;
+      }
+    } catch {
+      /* ignore */
+    }
 
-  try {
-    const n = new Notification(title, {
-      body,
-      tag: "fractal-captcha",
-      renotify: true,
-      requireInteraction: true,
-    });
-    n.onclick = () => {
-      window.focus();
-      if (link) window.open(link, "_blank", "noopener,noreferrer");
-      n.close();
-    };
-  } catch (err) {
-    console.warn("notification failed", err);
-  }
+    const link = Array.isArray(links) && links.length ? links[0] : null;
+    const title = "6b6t captcha — action needed";
+    const codeLine = verificationCode ? `Code: ${verificationCode}\n` : "";
+    const body = link
+      ? `${codeLine}${String(reason || "Solve captcha").slice(0, 100)}\n${link}`
+      : `${codeLine}${String(reason || "Solve the captcha with a normal client, then rejoin.").slice(0, 160)}`;
+
+    // Prefer service worker notification (works better when tab is backgrounded / on mobile)
+    const payload = { type: "captcha-notify", title, body, link, tag };
+    if (swRegistration?.active) {
+      swRegistration.active.postMessage(payload);
+      return;
+    }
+    if (navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage(payload);
+      return;
+    }
+
+    try {
+      const n = new Notification(title, {
+        body,
+        tag,
+        renotify: true,
+        requireInteraction: true,
+      });
+      lastLocalCaptchaNotification = n;
+      n.onclick = () => {
+        window.focus();
+        if (link) window.open(link, "_blank", "noopener,noreferrer");
+        n.close();
+      };
+    } catch (err) {
+      console.warn("notification failed", err);
+    }
+  })();
 }
 
 /* —— Wire chat tabs (Tibia / Chat-Tabs style) —— */
@@ -2616,6 +2710,8 @@ function connectEvents() {
       if (!isActiveBotEvent(msg.data)) return;
       push("sys", "authenticated");
       hideMsaCodeBanner();
+      // Logged in: forget the old captcha alert; a new kick will alert again.
+      clearCaptchaNotifications(eventBotId(msg.data) || selectedBotId || "active");
     }
     if (msg.event === "msaCode") {
       if (!isActiveBotEvent(msg.data)) return;
@@ -4194,11 +4290,14 @@ initCollapsibleSections();
 
 // Notifications + service worker (captcha alerts on phone / background tab)
 updateNotifyChip();
-void registerServiceWorker().then(() => {
-  updateNotifyChip();
-  updatePushStatusUi();
-  if (notificationPermission() === "granted") void syncPushSubscription();
-});
+pushReady = registerServiceWorker()
+  .then(() => {
+    updateNotifyChip();
+    updatePushStatusUi();
+    if (notificationPermission() === "granted") return syncPushSubscription();
+    return false;
+  })
+  .catch(() => false);
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data?.type === "captcha-focus" && event.data.link) {
@@ -4995,6 +5094,8 @@ document.addEventListener("change", (e) => {
       const mode = document.getElementById("map-mode-select")?.value || "box";
       patch.mapMode = mode;
     }
+    // Online off: clear captcha alerts here (the server clears them on all devices too).
+    if (feat === "online" && !t.checked) clearCaptchaNotifications(botId);
     void (async () => {
       await applyFeaturePatch(botId, patch);
       // Online includes auto-reconnect; never clear auto-lobby preference
@@ -5953,7 +6054,7 @@ document.getElementById("toggle-notify")?.addEventListener("change", async (e) =
   setNotifyPref(true);
   wrap?.classList.add("on");
   push("sys", "Captcha notifications enabled");
-  void syncPushSubscription().then(() => syncPushPrefs());
+  pushReady = syncPushSubscription().then(() => syncPushPrefs());
   try {
     new Notification("Fractal notifications on", {
       body: "You will be alerted when a captcha needs solving.",

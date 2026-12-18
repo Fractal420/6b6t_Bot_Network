@@ -24,7 +24,7 @@ interface PushStore {
 }
 
 export interface PushPayload {
-  type: "captcha" | "detection" | "test";
+  type: "captcha" | "detection" | "test" | "clear";
   title: string;
   body: string;
   tag: string;
@@ -32,6 +32,8 @@ export interface PushPayload {
   link?: string | null;
   requireInteraction?: boolean;
   onlyHidden?: boolean;
+  /** Delivery time-to-live in seconds (default 24h). Clear pushes use a short TTL. */
+  ttl?: number;
 }
 
 export interface PushSendResult {
@@ -42,6 +44,9 @@ export interface PushSendResult {
 }
 
 const DEFAULT_VAPID_SUBJECT = "mailto:fractalbot@users.noreply.github.com";
+/** Pending captcha state expires so it is not kept in memory forever. */
+const CAPTCHA_PENDING_TTL_MS = 60 * 60 * 1000;
+const CAPTCHA_PENDING_MAX = 200;
 
 function storePath(): string {
   return path.join(settingsDir(), "push.json");
@@ -101,6 +106,34 @@ export class WebPushService {
   private store: PushStore | null = null;
   private configured = false;
   private readonly subject = process.env.VAPID_SUBJECT || DEFAULT_VAPID_SUBJECT;
+  /** Bot id -> last captcha push key/timestamp (prevents repeat pushes until login/offline/TTL). */
+  private pendingCaptcha = new Map<string, { key: string; at: number }>();
+
+  private pruneCaptchaPending(now = Date.now()): void {
+    for (const [id, entry] of this.pendingCaptcha) {
+      if (now - entry.at > CAPTCHA_PENDING_TTL_MS) this.pendingCaptcha.delete(id);
+    }
+    while (this.pendingCaptcha.size > CAPTCHA_PENDING_MAX) {
+      const oldest = this.pendingCaptcha.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.pendingCaptcha.delete(oldest);
+    }
+  }
+
+  /** Forget the pending captcha for a bot (after login) so a new captcha pushes again. */
+  resetCaptchaState(botId?: string): void {
+    this.pruneCaptchaPending();
+    if (botId) this.pendingCaptcha.delete(botId);
+    else this.pendingCaptcha.clear();
+  }
+
+  /** Forget pending captcha state and tell every subscribed device to close its notification. */
+  async clearCaptcha(botId?: string): Promise<PushSendResult> {
+    const id = String(botId || "").trim();
+    this.resetCaptchaState(id || undefined);
+    const tag = id ? `fractal-captcha-${id}` : "fractal-captcha";
+    return this.deliver({ type: "clear", title: "", body: "", tag, url: "/#detect", ttl: 300 });
+  }
 
   private load(): PushStore {
     if (this.store) return this.store;
@@ -204,7 +237,7 @@ export class WebPushService {
           await sendNotification(
             { endpoint: sub.endpoint, keys: sub.keys },
             body,
-            { TTL: 86_400, timeout: 10_000 },
+            { TTL: payload.ttl ?? 86_400, timeout: 10_000 },
           );
           sent += 1;
         } catch (error) {
@@ -230,14 +263,22 @@ export class WebPushService {
     username: string | undefined,
     event: { reason: string; links: string[]; verificationCode?: string },
   ): Promise<PushSendResult> {
-    const link = Array.isArray(event.links) && event.links.length ? event.links[0] : null;
+    const links = Array.isArray(event.links) ? event.links : [];
+    const key = `${String(event.reason || "")}|${links.join("|")}|${event.verificationCode || ""}`;
+    const now = Date.now();
+    this.pruneCaptchaPending(now);
+    const pending = this.pendingCaptcha.get(botId);
+    if (pending && pending.key === key) {
+      return { sent: 0, failed: 0, removed: 0, total: 0 };
+    }
+    const link = links.length ? links[0] : null;
     const codeLine = event.verificationCode ? `Code: ${event.verificationCode}\n` : "";
     const reason = String(event.reason || "Solve captcha").slice(0, 100);
     const body = link
       ? `${codeLine}${reason}\n${link}`
       : `${codeLine}${String(event.reason || "Solve the captcha with a normal client, then rejoin.").slice(0, 160)}`;
     const who = username ? `${username}: ` : "";
-    return this.deliver(
+    const result = await this.deliver(
       {
         type: "captcha",
         title: `${who}6b6t captcha — action needed`,
@@ -249,6 +290,11 @@ export class WebPushService {
       },
       (sub) => sub.prefs.captcha,
     );
+    if (result.sent > 0) {
+      this.pendingCaptcha.set(botId, { key, at: now });
+      this.pruneCaptchaPending(now);
+    }
+    return result;
   }
 
   async notifyDetection(
