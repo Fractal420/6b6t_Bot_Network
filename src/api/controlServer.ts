@@ -5,11 +5,19 @@ import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { FractalBot } from "./FractalBot.ts";
-import type { ControlRequest, ControlResponse, JoinOptions } from "./types.ts";
+import type {
+  ControlRequest,
+  ControlResponse,
+  DetectionEvent,
+  JoinOptions,
+  PushPrefs,
+  PushSubscriptionInput,
+} from "./types.ts";
 import { apiCatalog } from "./catalog.ts";
 import { log } from "../logger.ts";
 import type { FleetManager } from "../fleet/FleetManager.ts";
 import { attachPrismarineViewer, servePrismarineViewerAsset } from "./prismarineViewer.ts";
+import { WebPushService } from "./webPush.ts";
 import {
   MAX_BODY_BYTES,
   authorized,
@@ -47,6 +55,7 @@ export function startControlServer(
   token: string,
 ): Promise<ControlServer> {
   const sockets = new Set<WebSocket>();
+  const push = new WebPushService();
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${host}:${port}`);
@@ -178,13 +187,13 @@ export function startControlServer(
     }
 
     if (url.pathname === "/v1/rpc") {
-      const result = await dispatch(fleet, payload);
+      const result = await dispatch(fleet, payload, push);
       return json(res, result, result.ok ? 200 : 400);
     }
 
     const action = url.pathname.replace(/^\/v1\//, "") as ControlRequest["action"];
     const merged = { ...(payload ?? {}), action } as ControlRequest;
-    const result = await dispatch(fleet, merged);
+    const result = await dispatch(fleet, merged, push);
     return json(res, result, result.ok ? 200 : 400);
   });
 
@@ -222,6 +231,40 @@ export function startControlServer(
   };
 
   fleet.on("fleet", (data) => forward("fleet", data));
+  // Background push delivery (browser closed / phone asleep)
+  fleet.on("botEvent", (payload: { id: string; event: string; args: unknown[] }) => {
+    if (payload.event === "kicked") {
+      const kick = payload.args[0] as
+        | { reason?: string; kind?: string; links?: string[]; verificationCode?: string }
+        | undefined;
+      if (kick && (kick.kind === "captcha" || (Array.isArray(kick.links) && kick.links.length > 0))) {
+        const account = fleet.getAccount(payload.id);
+        void push
+          .notifyCaptcha(payload.id, account?.username || account?.label, {
+            reason: String(kick.reason || ""),
+            links: Array.isArray(kick.links) ? kick.links : [],
+            verificationCode: kick.verificationCode,
+          })
+          .catch(() => {});
+      }
+    }
+    if (payload.event === "detection") {
+      const ev = payload.args[0] as DetectionEvent | undefined;
+      if (ev?.kind) {
+        const account = fleet.getAccount(payload.id);
+        const worldKind = fleet.getBot(payload.id)?.getStatus().worldKind;
+        void push
+          .notifyDetection(
+            payload.id,
+            account?.username || account?.label,
+            ev,
+            account?.profile?.notifyPrefs as Record<string, unknown> | undefined,
+            worldKind,
+          )
+          .catch(() => {});
+      }
+    }
+  });
   fleet.on("botEvent", (payload: { id: string; event: string; args: unknown[] }) => {
     const data = payload.args[0];
     if (payload.event === "error") {
@@ -334,9 +377,59 @@ function truthy(value: string | null): boolean {
   return value === "1" || value === "true" || value === "yes";
 }
 
-async function dispatch(fleet: FleetManager, request?: ControlRequest): Promise<ControlResponse> {
+async function dispatch(
+  fleet: FleetManager,
+  request?: ControlRequest,
+  push?: WebPushService,
+): Promise<ControlResponse> {
   if (!request?.action) return { ok: false, error: "missing action" };
   try {
+    if (push && request.action === "pushKey") {
+      return { ok: true, data: { publicKey: push.publicKey(), subscriptions: push.list().length } };
+    }
+    if (push && request.action === "pushStatus") {
+      const list = push.list();
+      return {
+        ok: true,
+        data: {
+          publicKey: push.publicKey(),
+          subscriptions: list.length,
+          captcha: list.filter((s) => s.prefs.captcha).length,
+          detection: list.filter((s) => s.prefs.detection).length,
+        },
+      };
+    }
+    if (push && request.action === "pushSubscribe") {
+      const subscription = (request as { subscription?: PushSubscriptionInput }).subscription;
+      if (!subscription) return { ok: false, error: "missing subscription" };
+      try {
+        const result = push.subscribe(subscription, (request as { prefs?: PushPrefs }).prefs);
+        return { ok: true, data: result };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    if (push && request.action === "pushUnsubscribe") {
+      const endpoint = String((request as { endpoint?: unknown }).endpoint || "");
+      if (!endpoint) return { ok: false, error: "missing endpoint" };
+      return { ok: true, data: push.unsubscribe(endpoint) };
+    }
+    if (push && request.action === "pushPrefs") {
+      const endpoint = String((request as { endpoint?: unknown }).endpoint || "");
+      if (!endpoint) return { ok: false, error: "missing endpoint" };
+      return {
+        ok: true,
+        data: push.updatePrefs(endpoint, (request as { prefs?: PushPrefs }).prefs || {}),
+      };
+    }
+    if (push && request.action === "pushTest") {
+      try {
+        const result = await push.sendTest((request as { endpoint?: string }).endpoint);
+        return { ok: true, data: result };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
     // Fleet management
     if (request.action === "fleetStatus") {
       return { ok: true, data: fleet.getFleetStatus() };

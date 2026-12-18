@@ -1,4 +1,4 @@
-/* Fractal dashboard service worker — enables background notifications for captcha alerts. */
+/* Fractal dashboard service worker — shows alerts even when the browser is closed (Web Push). */
 self.addEventListener("install", (event) => {
   self.skipWaiting();
 });
@@ -7,14 +7,50 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function buildNotification(data) {
+  const type = data.type || "detection";
+  const isCaptcha = type === "captcha";
+  const link = data.link || null;
+  const title =
+    data.title || (isCaptcha ? "6b6t captcha" : type === "test" ? "Fractal notifications on" : "Fractal420");
+  const body =
+    data.body ||
+    (isCaptcha ? "Solve the captcha, then rejoin." : type === "test" ? "Background push works on this device." : "");
+  const tag = data.tag || (isCaptcha ? "fractal-captcha" : type === "test" ? "fractal-push-test" : "fractal-detection");
+  const url = data.url || (isCaptcha ? "/#detect" : "/#detect");
+  const options = {
+    body,
+    tag,
+    renotify: true,
+    requireInteraction: Boolean(data.requireInteraction) || isCaptcha,
+    icon: "/logo-icon.png",
+    badge: "/logo-icon.png",
+    data: { url, link },
+    actions: isCaptcha
+      ? link
+        ? [
+            { action: "open", title: "Open captcha" },
+            { action: "dashboard", title: "Open dashboard" },
+          ]
+        : [{ action: "dashboard", title: "Open dashboard" }]
+      : [{ action: "dashboard", title: type === "test" ? "Open dashboard" : "Open Detect" }],
+  };
+  return { title, options };
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const target = event.notification.data?.url || "/";
+  const data = event.notification.data || {};
+  const target = data.url || "/";
+  if (event.action === "open" && data.link) {
+    event.waitUntil(self.clients.openWindow(data.link));
+    return;
+  }
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ("focus" in client) {
-          client.postMessage({ type: "captcha-focus", link: event.notification.data?.link || null });
+          client.postMessage({ type: "captcha-focus", link: data.link || null });
           return client.focus();
         }
       }
@@ -26,39 +62,43 @@ self.addEventListener("notificationclick", (event) => {
 self.addEventListener("message", (event) => {
   const data = event.data || {};
   if (data.type === "captcha-notify") {
-    const title = data.title || "6b6t captcha";
-    const body = data.body || "Solve the captcha, then rejoin.";
-    const link = data.link || null;
-    event.waitUntil(
-      self.registration.showNotification(title, {
-        body,
-        tag: "fractal-captcha",
-        renotify: true,
-        requireInteraction: true,
-        data: { url: data.url || "/#detect", link },
-        actions: link
-          ? [
-              { action: "open", title: "Open captcha" },
-              { action: "dashboard", title: "Open dashboard" },
-            ]
-          : [{ action: "dashboard", title: "Open dashboard" }],
-      }),
-    );
+    const { title, options } = buildNotification({ ...data, type: "captcha" });
+    event.waitUntil(self.registration.showNotification(title, options));
     return;
   }
   if (data.type === "detection-notify") {
-    const title = data.title || "Detection";
-    const body = data.body || "";
-    const tag = data.tag || "fractal-detection";
-    event.waitUntil(
-      self.registration.showNotification(title, {
-        body,
-        tag,
-        renotify: true,
-        requireInteraction: false,
-        data: { url: data.url || "/#detect" },
-        actions: [{ action: "dashboard", title: "Open Detect" }],
-      }),
-    );
+    const { title, options } = buildNotification({ ...data, type: "detection" });
+    event.waitUntil(self.registration.showNotification(title, options));
   }
+});
+
+// Web Push: the server sends this while the site/browser is closed.
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { title: "Fractal420", body: event.data ? event.data.text() : "" };
+  }
+  if (!data || typeof data !== "object") data = {};
+  event.waitUntil(
+    (async () => {
+      // Detection alerts honour "only when background" — a visible tab handles those in-page.
+      if (data.type === "detection" && data.onlyHidden !== false) {
+        const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        if (clients.some((client) => client.visibilityState === "visible")) return;
+      }
+      const { title, options } = buildNotification(data);
+      await self.registration.showNotification(title, options);
+    })(),
+  );
+});
+
+// Push subscription rotated by the browser — ask open tabs to re-sync with the server.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) client.postMessage({ type: "push-resync" });
+    }),
+  );
 });

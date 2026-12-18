@@ -18,6 +18,7 @@ output/
 Settings/Profiles/
 Settings/announcements.json
 Settings/settings.json
+Settings/push.json
 Settings/serverlistener.ndjson
 Settings/serverlistener*.ndjson
 Settings/homes/

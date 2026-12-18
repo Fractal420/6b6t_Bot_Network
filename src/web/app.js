@@ -17,6 +17,8 @@ let lastFaultAt = "";
 let lastCaptchaKey = "";
 let lastNotifiedCaptchaKey = "";
 let swRegistration = null;
+let pushActive = false;
+let pushEndpoint = "";
 let fleetState = null;
 /**
  * Selected profile is per browser tab:
@@ -92,6 +94,12 @@ async function rpc(action, extra = {}) {
     "getSettings",
     "saveSettings",
     "catalog",
+    "pushKey",
+    "pushSubscribe",
+    "pushUnsubscribe",
+    "pushPrefs",
+    "pushStatus",
+    "pushTest",
   ]);
   const payload = { action, ...extra };
   if (!fleetActions.has(action) && typeof selectedBotId === "string" && selectedBotId) {
@@ -494,6 +502,7 @@ async function ensureNotificationPermission() {
   }
   if (Notification.permission === "granted") {
     setNotifyPref(true);
+    void syncPushSubscription();
     return true;
   }
   if (Notification.permission === "denied") {
@@ -507,6 +516,7 @@ async function ensureNotificationPermission() {
     if (result === "granted") {
       setNotifyPref(true);
       push("sys", "Notifications enabled — captcha kicks will alert this device");
+      void syncPushSubscription();
       return true;
     }
     push("err", "Notification permission was not granted");
@@ -528,9 +538,106 @@ async function registerServiceWorker() {
   }
 }
 
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
+  return output;
+}
+
+function sameApplicationServerKey(existing, expected) {
+  if (!existing) return true;
+  const a = existing instanceof Uint8Array ? existing : new Uint8Array(existing);
+  if (a.length !== expected.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== expected[i]) return false;
+  return true;
+}
+
+function updatePushStatusUi() {
+  const el = document.getElementById("push-status");
+  if (!el) return;
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    el.textContent = "Background push: not supported in this browser";
+  } else if (pushActive) {
+    el.textContent = "Background push: on — alerts arrive even when the browser is closed";
+  } else if (("Notification" in window) && Notification.permission === "denied") {
+    el.textContent = "Background push: blocked — allow notifications for this site and for Brave";
+  } else {
+    el.textContent = "Background push: off — turn on notifications to subscribe this device";
+  }
+}
+
+async function syncPushSubscription() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    pushActive = false;
+    updatePushStatusUi();
+    return false;
+  }
+  if (!("Notification" in window) || Notification.permission !== "granted") {
+    pushActive = false;
+    updatePushStatusUi();
+    return false;
+  }
+  try {
+    const reg = swRegistration || (await registerServiceWorker()) || (await navigator.serviceWorker.ready);
+    if (!reg?.pushManager) {
+      pushActive = false;
+      updatePushStatusUi();
+      return false;
+    }
+    const keyBody = await rpc("pushKey");
+    const publicKey = keyBody?.ok ? keyBody.data?.publicKey : "";
+    if (!publicKey) {
+      pushActive = false;
+      updatePushStatusUi();
+      return false;
+    }
+    const applicationServerKey = urlBase64ToUint8Array(publicKey);
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && !sameApplicationServerKey(sub.options?.applicationServerKey, applicationServerKey)) {
+      await sub.unsubscribe();
+      sub = null;
+    }
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+    }
+    const res = await rpc("pushSubscribe", {
+      subscription: sub.toJSON(),
+      prefs: { captcha: notifyPrefEnabled(), detection: true },
+    });
+    if (res?.ok) {
+      pushActive = true;
+      pushEndpoint = sub.endpoint;
+      updatePushStatusUi();
+      return true;
+    }
+  } catch (err) {
+    console.warn("background push subscribe failed", err);
+  }
+  pushActive = false;
+  updatePushStatusUi();
+  return false;
+}
+
+async function syncPushPrefs() {
+  if (!pushActive || !pushEndpoint) return;
+  try {
+    await rpc("pushPrefs", {
+      endpoint: pushEndpoint,
+      prefs: { captcha: notifyPrefEnabled(), detection: true },
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 function notifyCaptcha(reason, links = [], verificationCode = "") {
   if (!notifyPrefEnabled()) return;
   if (!("Notification" in window) || Notification.permission !== "granted") return;
+  // Background push handles this when subscribed (works with browser closed).
+  if (pushActive) return;
 
   const key = `${reason}|${(links || []).join("|")}|${verificationCode || ""}`;
   if (key && key === lastNotifiedCaptchaKey) return;
@@ -3431,6 +3538,7 @@ function notifyDetection(ev) {
   if (!prefs.lobby && isLobbyLikeWorld(world)) return;
   if (prefs.onlyHidden && !document.hidden) return;
   if (!("Notification" in window) || Notification.permission !== "granted") return;
+  if (pushActive) return;
 
   const title =
     ev.kind === "player_enter"
@@ -4086,11 +4194,18 @@ initCollapsibleSections();
 
 // Notifications + service worker (captcha alerts on phone / background tab)
 updateNotifyChip();
-void registerServiceWorker().then(() => updateNotifyChip());
+void registerServiceWorker().then(() => {
+  updateNotifyChip();
+  updatePushStatusUi();
+  if (notificationPermission() === "granted") void syncPushSubscription();
+});
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data?.type === "captcha-focus" && event.data.link) {
       // User tapped the notification — keep dashboard focused; link already optional
+    }
+    if (event.data?.type === "push-resync") {
+      void syncPushSubscription();
     }
   });
 }
@@ -5727,6 +5842,7 @@ async function saveProfileSettings() {
       msg.textContent = "Saved for this profile only · listener & bot settings applied to this account";
       msg.className = "settings-msg ok";
       closeTabSettings();
+      void syncPushSubscription();
     } else {
       msg.textContent = body.error || "Save failed";
       msg.className = "settings-msg err";
@@ -5805,6 +5921,7 @@ document.getElementById("toggle-notify")?.addEventListener("change", async (e) =
   if (!wantOn) {
     setNotifyPref(false);
     wrap?.classList.remove("on");
+    void syncPushPrefs();
     push("sys", "Captcha notifications disabled");
     return;
   }
@@ -5836,6 +5953,7 @@ document.getElementById("toggle-notify")?.addEventListener("change", async (e) =
   setNotifyPref(true);
   wrap?.classList.add("on");
   push("sys", "Captcha notifications enabled");
+  void syncPushSubscription().then(() => syncPushPrefs());
   try {
     new Notification("Fractal notifications on", {
       body: "You will be alerted when a captcha needs solving.",
@@ -5843,5 +5961,19 @@ document.getElementById("toggle-notify")?.addEventListener("change", async (e) =
     });
   } catch {
     /* ignore */
+  }
+});
+
+document.getElementById("push-test")?.addEventListener("click", async () => {
+  const ok = await ensureNotificationPermission();
+  if (!ok) return;
+  const synced = await syncPushSubscription();
+  if (!synced) {
+    push("err", "Background push is not available — check notification permission");
+    return;
+  }
+  const res = await rpc("pushTest", { endpoint: pushEndpoint });
+  if (res?.ok) {
+    push("sys", `Test push sent (${res.data?.sent || 0} delivered, ${res.data?.failed || 0} failed)`);
   }
 });

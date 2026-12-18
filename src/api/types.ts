@@ -357,7 +357,23 @@ export interface DetectionEvent {
   worldKind?: WorldKind;
 }
 
+export interface PushSubscriptionInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+export interface PushPrefs {
+  captcha?: boolean;
+  detection?: boolean;
+}
+
 export type ControlRequest =
+  | { action: "pushKey" }
+  | { action: "pushSubscribe"; subscription?: PushSubscriptionInput; prefs?: PushPrefs }
+  | { action: "pushUnsubscribe"; endpoint?: string }
+  | { action: "pushPrefs"; endpoint?: string; prefs?: PushPrefs }
+  | { action: "pushStatus" }
+  | { action: "pushTest"; endpoint?: string }
   | { action: "join"; options?: JoinOptions }
   | { action: "leave"; reason?: string }
   | { action: "reconnect" }
