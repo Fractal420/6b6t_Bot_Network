@@ -947,6 +947,11 @@
           <p class="survey-meta" id="survey-meta">no terrain yet</p>
         </div>
         <div class="survey-tools">
+          <select id="view3d-renderer" class="view3d-select" title="3D renderer" aria-label="3D renderer">
+            <option value="custom">Renderer: Custom</option>
+            <option value="prismarine">Renderer: Prismarine</option>
+          </select>
+          <span class="survey-tools-sep" aria-hidden="true"></span>
           <button type="button" id="view3d-quality-lite" class="view3d-btn on" title="Low quality terrain (less data)">Lite</button>
           <button type="button" id="view3d-quality-full" class="view3d-btn" title="Full quality terrain (more detail)">Full</button>
           <span class="survey-tools-sep" aria-hidden="true"></span>
@@ -965,6 +970,7 @@
       </div>
       <div class="survey-stage">
         <canvas id="world3d" tabindex="0" aria-label="3D survey of blocks around the bot"></canvas>
+        <iframe id="world3d-prismarine" class="world3d-frame" title="Prismarine 3D view" hidden></iframe>
         <div class="crosshair" aria-hidden="true"></div>
         <p class="survey-hud" id="survey-hud">aim into the void</p>
         <p class="survey-compass" id="survey-compass">N</p>

@@ -9,6 +9,7 @@ import type { ControlRequest, ControlResponse, JoinOptions } from "./types.ts";
 import { apiCatalog } from "./catalog.ts";
 import { log } from "../logger.ts";
 import type { FleetManager } from "../fleet/FleetManager.ts";
+import { attachPrismarineViewer, servePrismarineViewerAsset } from "./prismarineViewer.ts";
 import {
   MAX_BODY_BYTES,
   authorized,
@@ -54,6 +55,7 @@ export function startControlServer(
       res.end(JSON.stringify({ ok: false, error: "forbidden" }));
       return;
     }
+    if (req.method === "GET" && servePrismarineViewerAsset(url.pathname, res)) return;
     if (req.method === "GET" && serveDashboard(url.pathname, res, token)) return;
     if (req.method === "GET" && url.pathname === "/health") {
       return json(res, { ok: true, data: { status: "up" } });
@@ -186,7 +188,20 @@ export function startControlServer(
     return json(res, result, result.ok ? 200 : 400);
   });
 
-  const wss = new WebSocketServer({ server, path: "/v1/events" });
+  // No-server mode: socket.io (prismarine viewer) also listens for upgrades on
+  // this server, so ws must only claim /v1/events and leave the rest alone.
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url ?? "/", `http://${host}:${port}`).pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== "/v1/events") return;
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+  });
+  const viewerHost = attachPrismarineViewer(server, fleet);
   wss.on("connection", (socket, req) => {
     if (!clientAllowed(req, port) || !authorized(req, token)) {
       socket.close(1008, "unauthorized");
@@ -270,6 +285,7 @@ export function startControlServer(
           return new Promise((resClose) => {
             for (const socket of sockets) socket.close();
             wss.close();
+            viewerHost.close();
             server.close(() => resClose());
           });
         },

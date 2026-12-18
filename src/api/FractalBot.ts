@@ -1928,6 +1928,11 @@ export class FractalBot extends EventEmitter {
     return dumpWorld(bot, this.worldKind);
   }
 
+  /** Raw mineflayer bot (viewer integrations). Null while offline. */
+  getRawBot(): Bot | null {
+    return this.bot;
+  }
+
   getVoxels(radius?: number, quality: VoxelQuality = "full"): VoxelField {
     const q = quality === "lite" ? "lite" : "full";
     return sampleVoxels(this.requireBot(), {

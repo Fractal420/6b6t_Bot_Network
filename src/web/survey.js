@@ -119,174 +119,301 @@
   const ATLAS_COLS = 8;
   const TILE_PX = 16;
   const WOOL_TILE = 31;
+  const ICE_TILE = 32;
 
-  function rgb(r, g, b) {
-    return [Math.max(0, Math.min(255, r | 0)), Math.max(0, Math.min(255, g | 0)), Math.max(0, Math.min(255, b | 0))];
+  function hash2(x, y, s) {
+    let h = Math.imul((x & 255) * 374761393 + (y & 255) * 668265263 + (s | 0) * 1442695041, 1274126177);
+    h ^= h >>> 13;
+    h = Math.imul(h, 1103515245);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
   }
 
   function generateAtlas() {
     const size = ATLAS_COLS * TILE_PX;
     const data = new Uint8Array(size * size * 4);
-    const put = (id, x, y, c) => {
+    const clamp = (v) => Math.max(0, Math.min(255, v | 0));
+    const put = (id, x, y, c, a = 255) => {
       if (x < 0 || y < 0 || x >= TILE_PX || y >= TILE_PX) return;
       const tx = (id % ATLAS_COLS) * TILE_PX + x;
       const ty = Math.floor(id / ATLAS_COLS) * TILE_PX + y;
       const i = (ty * size + tx) * 4;
-      data[i] = c[0];
-      data[i + 1] = c[1];
-      data[i + 2] = c[2];
-      data[i + 3] = 255;
+      data[i] = clamp(c[0]);
+      data[i + 1] = clamp(c[1]);
+      data[i + 2] = clamp(c[2]);
+      data[i + 3] = a;
     };
-    const fill = (id, c) => {
+    const fill = (id, c, seed = 0, amt = 0) => {
       for (let y = 0; y < TILE_PX; y++) {
-        for (let x = 0; x < TILE_PX; x++) put(id, x, y, c);
+        for (let x = 0; x < TILE_PX; x++) {
+          const k = amt ? 1 + (hash2(x, y, seed) * 2 - 1) * amt : 1;
+          put(id, x, y, [c[0] * k, c[1] * k, c[2] * k]);
+        }
       }
     };
-    const rect = (id, x, y, w, h, c) => {
+    const rect = (id, x, y, w, h, c, a = 255) => {
       for (let j = 0; j < h; j++) {
-        for (let i = 0; i < w; i++) put(id, x + i, y + j, c);
+        for (let i = 0; i < w; i++) put(id, x + i, y + j, c, a);
       }
     };
-    const border = (id, c) => {
-      rect(id, 0, 0, TILE_PX, 1, c);
-      rect(id, 0, TILE_PX - 1, TILE_PX, 1, c);
-      rect(id, 0, 0, 1, TILE_PX, c);
-      rect(id, TILE_PX - 1, 0, 1, TILE_PX, c);
+    const border = (id, c, a = 255) => {
+      rect(id, 0, 0, TILE_PX, 1, c, a);
+      rect(id, 0, TILE_PX - 1, TILE_PX, 1, c, a);
+      rect(id, 0, 0, 1, TILE_PX, c, a);
+      rect(id, TILE_PX - 1, 0, 1, TILE_PX, c, a);
     };
-    const metal = (id, base, shine) => {
-      fill(id, base);
-      rect(id, 1, 1, 5, 1, shine);
-      rect(id, 1, 1, 1, 5, shine);
-      rect(id, 2, 2, 2, 2, shine);
+    const speck = (id, seed, count, c, maxSize = 2) => {
+      for (let i = 0; i < count; i++) {
+        const x = Math.floor(hash2(i, 1, seed) * TILE_PX);
+        const y = Math.floor(hash2(i, 2, seed) * TILE_PX);
+        const w = 1 + Math.floor(hash2(i, 3, seed) * maxSize);
+        const h = 1 + Math.floor(hash2(i, 4, seed) * maxSize);
+        rect(id, x, y, w, h, c);
+      }
     };
-    const bricks = (id, face, grout) => {
-      fill(id, face);
+    const voronoiTile = (id, base, grout, count, seed, edge, amt) => {
+      const pts = [];
+      for (let i = 0; i < count; i++) {
+        pts.push([
+          hash2(i, 1, seed) * TILE_PX,
+          hash2(i, 2, seed) * TILE_PX,
+          0.84 + hash2(i, 3, seed) * 0.32,
+        ]);
+      }
       for (let y = 0; y < TILE_PX; y++) {
-        if (y % 4 === 3) rect(id, 0, y, TILE_PX, 1, grout);
+        for (let x = 0; x < TILE_PX; x++) {
+          let d1 = 1e9;
+          let d2 = 1e9;
+          let best = 0;
+          for (let i = 0; i < pts.length; i++) {
+            let dx = Math.abs(x + 0.5 - pts[i][0]);
+            let dy = Math.abs(y + 0.5 - pts[i][1]);
+            if (dx > 8) dx = 16 - dx;
+            if (dy > 8) dy = 16 - dy;
+            const d = Math.sqrt(dx * dx + dy * dy);
+            if (d < d1) {
+              d2 = d1;
+              d1 = d;
+              best = i;
+            } else if (d < d2) {
+              d2 = d;
+            }
+          }
+          const noise = 1 + (hash2(x, y, seed + 7) * 2 - 1) * amt;
+          if (d2 - d1 < edge) {
+            put(id, x, y, [grout[0] * noise, grout[1] * noise, grout[2] * noise]);
+          } else {
+            const k = pts[best][2] * noise;
+            put(id, x, y, [base[0] * k, base[1] * k, base[2] * k]);
+          }
+        }
       }
+    };
+    const bricks = (id, face, grout, seed) => {
+      fill(id, face, seed, 0.07);
+      for (let y = 3; y < TILE_PX; y += 4) rect(id, 0, y, TILE_PX, 1, grout);
       for (let row = 0; row < 4; row++) {
         const y0 = row * 4;
         const shift = row % 2 === 0 ? 0 : 4;
         for (let x = shift; x < TILE_PX; x += 8) rect(id, x, y0, 1, 3, grout);
       }
     };
-    fill(0, rgb(232, 228, 220));
-    border(0, rgb(196, 190, 178));
+    const metal = (id, base, shine, dark, seed) => {
+      fill(id, base, seed, 0.04);
+      border(id, dark);
+      rect(id, 1, 1, 14, 1, shine);
+      rect(id, 1, 1, 1, 14, shine);
+      rect(id, 2, 2, 3, 3, shine);
+      rect(id, 11, 11, 3, 1, dark);
+    };
 
-    fill(1, rgb(142, 142, 142));
-    rect(1, 11, 3, 3, 2, rgb(126, 126, 126));
-    rect(1, 3, 10, 4, 2, rgb(126, 126, 126));
+    // 0 — fallback (tinted by block colour)
+    fill(0, [236, 236, 236], 1, 0.05);
 
-    fill(2, rgb(92, 92, 92));
-    rect(2, 1, 1, 6, 6, rgb(150, 150, 150));
-    rect(2, 9, 1, 6, 6, rgb(132, 132, 132));
-    rect(2, 1, 9, 6, 6, rgb(138, 138, 138));
-    rect(2, 9, 9, 6, 6, rgb(158, 158, 158));
+    // 1 — stone
+    fill(1, [126, 126, 126], 2, 0.09);
+    speck(1, 3, 10, [140, 140, 140], 3);
 
-    fill(3, rgb(58, 58, 64));
-    rect(3, 0, 4, TILE_PX, 3, rgb(72, 72, 80));
-    rect(3, 0, 11, TILE_PX, 2, rgb(46, 46, 52));
+    // 2 — cobblestone
+    voronoiTile(2, [130, 130, 130], [70, 70, 70], 14, 5, 1.15, 0.09);
 
-    fill(4, rgb(48, 22, 78));
+    // 3 — deepslate
+    fill(3, [74, 74, 80], 7, 0.11);
+    for (let y = 2; y < 16; y += 5) rect(3, 0, y, 16, 1, [58, 58, 64]);
 
-    fill(5, rgb(58, 24, 96));
-    put(5, 5, 4, rgb(236, 98, 255));
-    put(5, 5, 5, rgb(236, 98, 255));
-    put(5, 10, 9, rgb(214, 72, 236));
-    put(5, 4, 12, rgb(196, 56, 220));
+    // 4 — obsidian
+    fill(4, [24, 16, 34], 9, 0.22);
+    speck(4, 10, 12, [52, 34, 84], 2);
 
-    fill(6, rgb(178, 72, 68));
-    rect(6, 3, 4, 3, 3, rgb(118, 36, 36));
-    rect(6, 10, 9, 3, 3, rgb(118, 36, 36));
+    // 5 — crying obsidian
+    fill(5, [26, 18, 38], 10, 0.2);
+    rect(5, 4, 2, 1, 9, [124, 58, 220]);
+    rect(5, 5, 4, 1, 7, [86, 40, 160]);
+    rect(5, 11, 5, 1, 6, [110, 52, 200]);
+    put(5, 4, 3, [236, 160, 255]);
 
-    fill(7, rgb(138, 92, 52));
+    // 6 — netherrack
+    fill(6, [112, 48, 46], 11, 0.17);
+    speck(6, 12, 14, [82, 32, 32], 2);
+    speck(6, 13, 8, [142, 68, 62], 1);
 
-    fill(8, rgb(91, 168, 48));
+    // 7 — dirt
+    fill(7, [134, 96, 67], 13, 0.11);
+    speck(7, 14, 12, [112, 78, 52], 2);
+    speck(7, 15, 8, [154, 114, 82], 1);
 
-    fill(9, rgb(138, 92, 52));
-    rect(9, 0, 0, TILE_PX, 5, rgb(91, 168, 48));
-    rect(9, 0, 5, TILE_PX, 1, rgb(110, 128, 48));
+    // 8 — grass top
+    fill(8, [116, 176, 66], 15, 0.13);
+    speck(8, 16, 8, [98, 156, 54], 2);
 
-    fill(10, rgb(222, 206, 126));
+    // 9 — grass side (dirt with grass fringe on top)
+    fill(9, [134, 96, 67], 13, 0.11);
+    for (let x = 0; x < TILE_PX; x++) {
+      const depth = 3 + Math.floor(hash2(x, 0, 17) * 3);
+      for (let y = 0; y < depth; y++) {
+        const k = 0.9 + hash2(x, y, 18) * 0.2;
+        put(9, x, y, [116 * k, 176 * k, 66 * k]);
+      }
+    }
 
-    fill(11, rgb(178, 132, 68));
-    rect(11, 0, 3, TILE_PX, 1, rgb(148, 102, 48));
-    rect(11, 0, 7, TILE_PX, 1, rgb(148, 102, 48));
-    rect(11, 0, 11, TILE_PX, 1, rgb(148, 102, 48));
-    rect(11, 0, 15, TILE_PX, 1, rgb(148, 102, 48));
+    // 10 — sand
+    fill(10, [220, 208, 162], 19, 0.05);
+    speck(10, 20, 6, [204, 190, 142], 1);
 
-    fill(12, rgb(158, 114, 58));
-    rect(12, 5, 5, 6, 6, rgb(112, 76, 36));
-    rect(12, 7, 7, 2, 2, rgb(86, 56, 26));
-    border(12, rgb(86, 56, 26));
-    rect(12, 2, 2, 12, 1, rgb(132, 92, 44));
-    rect(12, 2, 13, 12, 1, rgb(132, 92, 44));
-    rect(12, 2, 2, 1, 12, rgb(132, 92, 44));
-    rect(12, 13, 2, 1, 12, rgb(132, 92, 44));
+    // 11 — planks
+    fill(11, [166, 134, 82], 21, 0.06);
+    for (let y = 3; y < 16; y += 4) rect(11, 0, y, 16, 1, [130, 102, 58]);
+    for (let row = 0; row < 4; row++) {
+      const x = row % 2 ? 3 : 11;
+      rect(11, x, row * 4, 1, 3, [138, 110, 64]);
+    }
+    speck(11, 22, 8, [148, 118, 70], 1);
 
-    fill(13, rgb(112, 76, 36));
-    rect(13, 0, 0, 3, TILE_PX, rgb(78, 50, 22));
-    rect(13, 13, 0, 3, TILE_PX, rgb(78, 50, 22));
-    rect(13, 6, 0, 2, TILE_PX, rgb(92, 62, 28));
+    // 12 — log side
+    fill(12, [104, 82, 50], 23, 0.08);
+    for (let x = 0; x < TILE_PX; x++) {
+      if (hash2(x, 0, 24) > 0.55) {
+        const y0 = Math.floor(hash2(x, 1, 24) * 10);
+        const h = 3 + Math.floor(hash2(x, 2, 24) * 5);
+        rect(12, x, y0, 1, h, [78, 58, 34]);
+      }
+    }
 
-    fill(14, rgb(62, 138, 42));
-    rect(14, 3, 3, 3, 3, rgb(36, 88, 24));
-    rect(14, 10, 9, 3, 3, rgb(36, 88, 24));
+    // 13 — log top (rings + bark)
+    fill(13, [176, 144, 86], 25, 0.05);
+    for (let y = 0; y < TILE_PX; y++) {
+      for (let x = 0; x < TILE_PX; x++) {
+        const dx = x - 7.5;
+        const dy = y - 7.5;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (Math.abs(dx) > 6.5 || Math.abs(dy) > 6.5) put(13, x, y, [92, 72, 42]);
+        else if (Math.floor(d / 1.6) % 2 === 1) put(13, x, y, [150, 118, 68]);
+      }
+    }
 
-    fill(15, rgb(42, 110, 196));
-    rect(15, 3, 3, 10, 10, rgb(62, 138, 216));
+    // 14 — leaves (alpha holes)
+    for (let y = 0; y < TILE_PX; y++) {
+      for (let x = 0; x < TILE_PX; x++) {
+        const h = hash2(x, y, 27);
+        if (h < 0.16) put(14, x, y, [0, 0, 0], 0);
+        else {
+          const k = 0.8 + h * 0.5;
+          put(14, x, y, [54 * k, 118 * k, 38 * k], 255);
+        }
+      }
+    }
 
-    fill(16, rgb(214, 62, 18));
-    rect(16, 3, 3, 10, 10, rgb(236, 122, 22));
-    rect(16, 6, 6, 4, 4, rgb(255, 214, 64));
+    // 15 — water (blended)
+    for (let y = 0; y < TILE_PX; y++) {
+      for (let x = 0; x < TILE_PX; x++) {
+        const wave = Math.sin((x + y * 0.5) * 0.9) * 0.08 + (hash2(x, y, 29) - 0.5) * 0.08;
+        put(15, x, y, [54 * (1 + wave), 112 * (1 + wave), 208 * (1 + wave)], 185);
+      }
+    }
 
-    fill(17, rgb(52, 46, 48));
-    rect(17, 3, 4, 4, 3, rgb(92, 64, 48));
-    rect(17, 9, 9, 4, 3, rgb(92, 64, 48));
+    // 16 — lava
+    fill(16, [214, 86, 20], 31, 0.1);
+    speck(16, 32, 8, [255, 196, 64], 2);
+    speck(16, 33, 10, [150, 44, 12], 2);
 
-    fill(18, rgb(92, 58, 18));
-    rect(18, 1, 1, 6, 6, rgb(236, 186, 64));
-    rect(18, 9, 1, 6, 6, rgb(246, 206, 82));
-    rect(18, 1, 9, 6, 6, rgb(246, 206, 82));
-    rect(18, 9, 9, 6, 6, rgb(236, 186, 64));
+    // 17 — ancient debris / netherite
+    fill(17, [92, 76, 70], 33, 0.13);
+    speck(17, 34, 12, [64, 50, 46], 2);
 
-    metal(19, rgb(246, 196, 42), rgb(255, 236, 140));
-    metal(20, rgb(198, 198, 206), rgb(236, 236, 242));
-    metal(21, rgb(48, 214, 198), rgb(186, 255, 246));
+    // 18 — glowstone
+    fill(18, [186, 138, 68], 35, 0.12);
+    speck(18, 36, 22, [255, 226, 132], 2);
+    speck(18, 37, 10, [120, 82, 38], 1);
 
-    fill(22, rgb(168, 214, 226));
-    border(22, rgb(214, 240, 246));
-    rect(22, 6, 6, 4, 4, rgb(214, 240, 246));
+    // 19-21 — metal blocks
+    metal(19, [248, 204, 60], [255, 240, 152], [176, 132, 26], 37);
+    metal(20, [216, 216, 222], [244, 244, 248], [166, 166, 176], 39);
+    metal(21, [74, 224, 212], [176, 255, 248], [36, 160, 148], 41);
 
-    fill(23, rgb(242, 246, 250));
+    // 22 — glass (cutout frame, transparent pane)
+    for (let y = 0; y < TILE_PX; y++) {
+      for (let x = 0; x < TILE_PX; x++) put(22, x, y, [0, 0, 0], 0);
+    }
+    border(22, [200, 232, 244]);
+    rect(22, 1, 1, 1, 1, [236, 250, 255]);
+    rect(22, 14, 14, 1, 1, [236, 250, 255]);
+    rect(22, 3, 3, 1, 4, [220, 244, 252], 180);
+    rect(22, 10, 8, 1, 4, [220, 244, 252], 180);
 
-    bricks(24, rgb(168, 86, 68), rgb(72, 42, 34));
-    bricks(25, rgb(78, 28, 28), rgb(32, 10, 10));
+    // 23 — snow / quartz / calcite
+    fill(23, [243, 246, 250], 45, 0.03);
 
-    fill(26, rgb(222, 214, 148));
-    rect(26, 4, 5, 2, 2, rgb(186, 176, 110));
-    rect(26, 11, 10, 2, 2, rgb(186, 176, 110));
+    // 24 — bricks
+    bricks(24, [170, 88, 70], [74, 44, 36], 47);
 
-    fill(27, rgb(132, 86, 32));
-    border(27, rgb(78, 50, 18));
-    rect(27, 6, 7, 4, 2, rgb(226, 186, 48));
+    // 25 — nether bricks
+    bricks(25, [64, 24, 24], [26, 10, 10], 49);
 
-    fill(28, rgb(92, 28, 168));
-    rect(28, 3, 3, 10, 10, rgb(148, 62, 214));
-    rect(28, 6, 6, 4, 4, rgb(196, 118, 246));
+    // 26 — end stone
+    fill(26, [222, 214, 152], 51, 0.06);
+    speck(26, 52, 12, [196, 188, 124], 2);
+    speck(26, 53, 6, [236, 230, 176], 1);
 
-    fill(29, rgb(42, 42, 46));
-    rect(29, 2, 2, 4, 4, rgb(22, 22, 24));
-    rect(29, 10, 3, 3, 3, rgb(72, 72, 78));
-    rect(29, 4, 10, 4, 3, rgb(22, 22, 24));
-    rect(29, 11, 11, 3, 3, rgb(72, 72, 78));
+    // 27 — chest / barrel / ender chest
+    fill(27, [156, 112, 54], 53, 0.05);
+    border(27, [92, 60, 24]);
+    rect(27, 0, 6, 16, 1, [92, 60, 24]);
+    rect(27, 6, 5, 4, 4, [232, 190, 64]);
+    put(27, 7, 6, [120, 84, 28]);
+    put(27, 8, 6, [120, 84, 28]);
 
-    fill(30, rgb(92, 24, 18));
-    rect(30, 0, 7, TILE_PX, 2, rgb(255, 132, 28));
-    rect(30, 7, 0, 2, TILE_PX, rgb(255, 132, 28));
-    rect(30, 6, 6, 4, 4, rgb(255, 196, 64));
+    // 28 — portals (blended)
+    for (let y = 0; y < TILE_PX; y++) {
+      for (let x = 0; x < TILE_PX; x++) {
+        const k = 0.85 + hash2(x, y, 55) * 0.35;
+        put(28, x, y, [124 * k, 42 * k, 214 * k], 205);
+      }
+    }
+    rect(28, 3, 2, 2, 5, [190, 110, 255], 200);
+    rect(28, 10, 9, 2, 4, [190, 110, 255], 200);
 
-    fill(31, rgb(236, 236, 236));
+    // 29 — bedrock
+    voronoiTile(29, [86, 86, 90], [32, 32, 36], 12, 57, 1.5, 0.12);
+
+    // 30 — magma
+    voronoiTile(30, [92, 28, 20], [255, 132, 36], 10, 59, 1.05, 0.1);
+
+    // 31 — wool / concrete / terracotta (tinted)
+    fill(31, [238, 238, 238], 61, 0.05);
+    for (let y = 0; y < TILE_PX; y++) {
+      for (let x = 0; x < TILE_PX; x++) {
+        if ((x + y) % 4 === 0) put(31, x, y, [222, 222, 222]);
+      }
+    }
+
+    // 32 — ice (blended)
+    for (let y = 0; y < TILE_PX; y++) {
+      for (let x = 0; x < TILE_PX; x++) {
+        const k = 0.9 + hash2(x, y, 63) * 0.18;
+        put(32, x, y, [138 * k, 186 * k, 238 * k], 205);
+      }
+    }
+    rect(32, 3, 2, 1, 5, [214, 238, 255], 210);
+    rect(32, 9, 8, 1, 4, [214, 238, 255], 210);
 
     return { data, size };
   }
@@ -306,55 +433,75 @@
 
   function tilesFor(name) {
     const same = (id) => [id, id, id];
-    if (name === "grass_block") return [8, 9, 7];
-    if (name === "oak_log" || name.endsWith("_log")) return [12, 13, 12];
+    if (name === "grass_block" || name === "grass_path" || name === "dirt_path") return [8, 9, 7];
+    if (name.endsWith("_log") || name.endsWith("_wood") || name.endsWith("_stem") || name.endsWith("_hyphae")) {
+      return [13, 12, 13];
+    }
     if (name.includes("leaves")) return same(14);
-    if (name === "cobblestone" || name === "mossy_cobblestone") return same(2);
+    if (name === "cobblestone" || name === "mossy_cobblestone" || name === "gravel") return same(2);
     if (name.includes("deepslate")) return same(3);
     if (name === "crying_obsidian") return same(5);
     if (name === "obsidian") return same(4);
     if (name === "netherrack") return same(6);
-    if (name === "dirt" || name === "coarse_dirt") return same(7);
-    if (name === "sand" || name === "red_sand") return same(10);
+    if (name === "dirt" || name === "coarse_dirt" || name === "soul_sand" || name === "soul_soil") return same(7);
+    if (name === "sand" || name === "red_sand" || name.includes("sandstone")) return same(10);
     if (name.includes("plank")) return same(11);
     if (name === "water" || name === "bubble_column") return same(15);
     if (name === "lava") return same(16);
-    if (name.includes("netherite")) return same(17);
+    if (name.includes("netherite") || name === "ancient_debris") return same(17);
     if (name === "glowstone") return same(18);
     if (name === "gold_block") return same(19);
     if (name === "iron_block") return same(20);
     if (name === "diamond_block") return same(21);
-    if (name.includes("glass")) return same(22);
+    if (name.includes("glass") || name.includes("pane")) return same(22);
+    if (name.includes("ice")) return same(ICE_TILE);
     if (name.includes("snow")) return same(23);
     if (name === "bricks") return same(24);
     if (name.includes("nether_brick")) return same(25);
     if (name.includes("end_stone")) return same(26);
-    if (name.includes("chest") || name === "ender_chest" || name === "barrel") return same(27);
+    if (name.includes("chest") || name === "barrel") return same(27);
     if (name.includes("portal")) return same(28);
     if (name === "bedrock") return same(29);
     if (name === "magma_block") return same(30);
-    if (name === "stone" || name === "andesite" || name === "diorite" || name === "tuff") return same(1);
-    if (name === "gravel") return same(2);
-    if (name === "basalt" || name === "blackstone" || name.includes("basalt")) return same(3);
-    if (name.includes("sandstone")) return same(10);
-    if (name === "ice" || name.includes("ice")) return same(22);
-    if (name.includes("moss")) return same(14);
-    if (name === "sculk" || name.includes("sculk")) return same(4);
-    if (name.includes("quartz") || name === "calcite") return same(23);
-    if (name.includes("amethyst")) return same(5);
-    if (name === "soul_sand" || name === "soul_soil") return same(7);
-    if (name.includes("scaffolding")) return same(11);
-    if (name === "ancient_debris") return same(17);
-    if (name === "granite") return same(1);
     if (
       name.includes("wool") ||
       name.includes("concrete") ||
       name.includes("terracotta") ||
-      name.includes("carpet")
+      name.includes("carpet") ||
+      name.includes("shulker_box") ||
+      name.includes("glazed")
     ) {
       return same(WOOL_TILE);
     }
+    if (name === "stone" || name === "andesite" || name === "diorite" || name === "tuff" || name === "granite") {
+      return same(1);
+    }
+    if (name === "basalt" || name === "blackstone" || name.includes("basalt") || name.includes("sculk")) {
+      return same(3);
+    }
+    if (name.includes("moss")) return same(14);
+    if (name.includes("quartz") || name === "calcite") return same(23);
+    if (name.includes("amethyst")) return same(5);
+    if (name.includes("scaffolding")) return same(11);
     return same(0);
+  }
+
+  const BLEND_KIND = new Set(["water", "portal", "ice"]);
+  function blockKind(name) {
+    if (name === "water" || name === "bubble_column") return "water";
+    if (name.includes("portal")) return "portal";
+    if (name === "ice" || name === "packed_ice" || name === "blue_ice") return "ice";
+    return "solid";
+  }
+  function isOpaqueBlock(name) {
+    if (!name || name === "air") return false;
+    if (name.includes("glass") || name.includes("leaves") || name.includes("pane")) return false;
+    if (name.includes("portal") || name.includes("sign") || name.includes("torch")) return false;
+    if (name === "fire" || name === "soul_fire" || name === "barrier" || name === "vine") return false;
+    if (name === "water" || name === "bubble_column") return false;
+    if (name.includes("ice")) return false;
+    if (name.endsWith("_carpet") || name.endsWith("_pressure_plate") || name.endsWith("_button")) return false;
+    return true;
   }
 
   function compile(type, src) {
@@ -377,38 +524,6 @@
       throw new Error(gl.getProgramInfoLog(p) || "program");
     }
     return p;
-  }
-
-  function makeCube() {
-    const pos = [];
-    const nrm = [];
-    const uv = [];
-    const idx = [];
-    const faces = [
-      { n: [1, 0, 0], v: [[0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5]] },
-      { n: [-1, 0, 0], v: [[-0.5, -0.5, 0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [-0.5, 0.5, 0.5]] },
-      { n: [0, 1, 0], v: [[-0.5, 0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5]] },
-      { n: [0, -1, 0], v: [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [-0.5, -0.5, -0.5]] },
-      { n: [0, 0, 1], v: [[-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, -0.5, 0.5]] },
-      { n: [0, 0, -1], v: [[0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5], [-0.5, -0.5, -0.5]] },
-    ];
-    const faceUv = [[0, 0], [1, 0], [1, 1], [0, 1]];
-    let base = 0;
-    for (const face of faces) {
-      for (let i = 0; i < face.v.length; i++) {
-        pos.push(...face.v[i]);
-        nrm.push(...face.n);
-        uv.push(...faceUv[i]);
-      }
-      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      base += 4;
-    }
-    return {
-      pos: new Float32Array(pos),
-      nrm: new Float32Array(nrm),
-      uv: new Float32Array(uv),
-      idx: new Uint16Array(idx),
-    };
   }
 
   function perspective(fovy, aspect, near, far) {
@@ -469,42 +584,48 @@
     return o;
   }
 
-  const cubeVS = `#version 300 es
+  // Face corners in 0..1 block space, counter-clockwise from outside.
+  // shade matches Minecraft's fixed face lighting: top 1.0, sides 0.8/0.62, bottom 0.52.
+  const FACES = [
+    { n: [1, 0, 0], shade: 0.62, v: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]] },
+    { n: [-1, 0, 0], shade: 0.62, v: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
+    { n: [0, 1, 0], shade: 1.0, v: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
+    { n: [0, -1, 0], shade: 0.52, v: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
+    { n: [0, 0, 1], shade: 0.8, v: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
+    { n: [0, 0, -1], shade: 0.8, v: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
+  ];
+  const FACE_UV = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const VERTEX_STRIDE = 13; // pos3 nrm3 uv2 tile1 col3 light1
+
+  const meshVS = `#version 300 es
 in vec3 aPos;
 in vec3 aNrm;
 in vec2 aUv;
-in vec3 aOff;
+in float aTile;
 in vec3 aCol;
-in vec3 aScl;
-in vec3 aTile;
+in float aLight;
 uniform mat4 uViewProj;
-uniform vec3 uLight;
-out vec3 vCol;
 out vec3 vWorld;
 out vec2 vUv;
 out float vTile;
-out float vLit;
+out vec3 vCol;
+out float vLight;
 void main() {
-  vec3 world = aOff + aPos * aScl;
-  gl_Position = uViewProj * vec4(world, 1.0);
-  float ndl = max(dot(normalize(aNrm), normalize(uLight)), 0.0);
-  vLit = 0.42 + 0.58 * ndl;
-  vCol = aCol;
+  vWorld = aPos;
   vUv = aUv;
-  float tile = aTile.y;
-  if (aNrm.y > 0.5) tile = aTile.x;
-  else if (aNrm.y < -0.5) tile = aTile.z;
-  vTile = tile;
-  vWorld = world;
+  vTile = aTile;
+  vCol = aCol;
+  vLight = aLight;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
 
-  const cubeFS = `#version 300 es
-precision mediump float;
-in vec3 vCol;
+  const meshFS = `#version 300 es
+precision highp float;
 in vec3 vWorld;
 in vec2 vUv;
 in float vTile;
-in float vLit;
+in vec3 vCol;
+in float vLight;
 uniform vec3 uCam;
 uniform vec3 uFog;
 uniform float uFogFar;
@@ -513,6 +634,7 @@ uniform float uAtlasCols;
 out vec4 frag;
 void main() {
   vec3 tex;
+  float alpha = 1.0;
   if (vTile < 0.0) {
     tex = vCol;
   } else {
@@ -521,123 +643,111 @@ void main() {
     float col = mod(id, cols);
     float row = floor(id / cols);
     vec2 local = vec2(vUv.x, 1.0 - vUv.y);
-    local = clamp(local, vec2(0.02), vec2(0.98));
+    local = clamp(local, vec2(0.03125), vec2(0.96875));
     vec2 uv = (vec2(col, row) + local) / cols;
-    tex = texture(uAtlas, uv).rgb;
+    vec4 tx = texture(uAtlas, uv);
+    if (tx.a < 0.5) discard;
+    tex = tx.rgb;
+    alpha = tx.a;
     if (abs(id - 31.0) < 0.5 || id < 0.5) tex *= vCol;
   }
-  tex *= vLit;
+  tex *= vLight;
   float d = length(vWorld - uCam);
-  float fog = smoothstep(uFogFar * 0.38, uFogFar, d);
-  frag = vec4(mix(tex, uFog, fog), 1.0);
+  float fog = smoothstep(uFogFar * 0.55, uFogFar, d);
+  frag = vec4(mix(tex, uFog, fog), alpha);
 }`;
 
-  const gridVS = `#version 300 es
-in vec2 aUv;
-uniform mat4 uViewProj;
-uniform vec3 uOrigin;
-uniform float uSize;
-out vec3 vWorld;
+  const skyVS = `#version 300 es
+in vec2 aPos;
+out vec2 vUv;
 void main() {
-  vWorld = vec3(uOrigin.x + aUv.x * uSize, uOrigin.y, uOrigin.z + aUv.y * uSize);
-  gl_Position = uViewProj * vec4(vWorld, 1.0);
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.999, 1.0);
 }`;
 
-  const gridFS = `#version 300 es
-precision mediump float;
-in vec3 vWorld;
-uniform vec3 uCam;
+  const skyFS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform vec3 uTop;
+uniform vec3 uBottom;
 out vec4 frag;
 void main() {
-  vec2 p = vWorld.xz;
-  float ax = abs(p.x - floor(p.x + 0.5));
-  float az = abs(p.y - floor(p.y + 0.5));
-  float line = 1.0 - smoothstep(0.0, 0.06, min(ax, az));
-  if (line < 0.08) discard;
-  float major = 0.4;
-  if (ax < 0.06 && abs(mod(p.x, 8.0)) < 0.12) major = 1.0;
-  if (az < 0.06 && abs(mod(p.y, 8.0)) < 0.12) major = 1.0;
-  float d = length(vWorld - uCam);
-  float fade = 1.0 - smoothstep(18.0, 72.0, d);
-  frag = vec4(0.88, 0.69, 0.26, 0.28 * line * major * fade);
+  float t = smoothstep(0.0, 0.9, vUv.y);
+  frag = vec4(mix(uBottom, uTop, t), 1.0);
 }`;
 
-  const cubeProg = program(cubeVS, cubeFS);
-  const gridProg = program(gridVS, gridFS);
-  const cube = makeCube();
+  const meshProg = program(meshVS, meshFS);
+  const skyProg = program(skyVS, skyFS);
   const atlasTex = uploadAtlas();
-  const instBuf = gl.createBuffer();
-  const entBuf = gl.createBuffer();
   const loc = {
-    pos: gl.getAttribLocation(cubeProg, "aPos"),
-    nrm: gl.getAttribLocation(cubeProg, "aNrm"),
-    uv: gl.getAttribLocation(cubeProg, "aUv"),
-    off: gl.getAttribLocation(cubeProg, "aOff"),
-    col: gl.getAttribLocation(cubeProg, "aCol"),
-    scl: gl.getAttribLocation(cubeProg, "aScl"),
-    tile: gl.getAttribLocation(cubeProg, "aTile"),
-    viewProj: gl.getUniformLocation(cubeProg, "uViewProj"),
-    light: gl.getUniformLocation(cubeProg, "uLight"),
-    cam: gl.getUniformLocation(cubeProg, "uCam"),
-    fog: gl.getUniformLocation(cubeProg, "uFog"),
-    fogFar: gl.getUniformLocation(cubeProg, "uFogFar"),
-    atlas: gl.getUniformLocation(cubeProg, "uAtlas"),
-    atlasCols: gl.getUniformLocation(cubeProg, "uAtlasCols"),
+    pos: gl.getAttribLocation(meshProg, "aPos"),
+    nrm: gl.getAttribLocation(meshProg, "aNrm"),
+    uv: gl.getAttribLocation(meshProg, "aUv"),
+    tile: gl.getAttribLocation(meshProg, "aTile"),
+    col: gl.getAttribLocation(meshProg, "aCol"),
+    light: gl.getAttribLocation(meshProg, "aLight"),
+    viewProj: gl.getUniformLocation(meshProg, "uViewProj"),
+    cam: gl.getUniformLocation(meshProg, "uCam"),
+    fog: gl.getUniformLocation(meshProg, "uFog"),
+    fogFar: gl.getUniformLocation(meshProg, "uFogFar"),
+    atlas: gl.getUniformLocation(meshProg, "uAtlas"),
+    atlasCols: gl.getUniformLocation(meshProg, "uAtlasCols"),
+  };
+  const skyLoc = {
+    top: gl.getUniformLocation(skyProg, "uTop"),
+    bottom: gl.getUniformLocation(skyProg, "uBottom"),
   };
 
-  const voxelVao = gl.createVertexArray();
-  const entityVao = gl.createVertexArray();
-
-  function setupVao(vao, buffer) {
+  function createMesh() {
+    const vao = gl.createVertexArray();
+    const vbo = gl.createBuffer();
+    const ebo = gl.createBuffer();
     gl.bindVertexArray(vao);
-    const posBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, cube.pos, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(loc.pos);
-    gl.vertexAttribPointer(loc.pos, 3, gl.FLOAT, false, 0, 0);
-    const nrmBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, nrmBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, cube.nrm, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(loc.nrm);
-    gl.vertexAttribPointer(loc.nrm, 3, gl.FLOAT, false, 0, 0);
-    const uvBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, cube.uv, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(loc.uv);
-    gl.vertexAttribPointer(loc.uv, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, cube.idx, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    const stride = 48;
-    gl.enableVertexAttribArray(loc.off);
-    gl.vertexAttribPointer(loc.off, 3, gl.FLOAT, false, stride, 0);
-    gl.vertexAttribDivisor(loc.off, 1);
-    gl.enableVertexAttribArray(loc.col);
-    gl.vertexAttribPointer(loc.col, 3, gl.FLOAT, false, stride, 12);
-    gl.vertexAttribDivisor(loc.col, 1);
-    gl.enableVertexAttribArray(loc.scl);
-    gl.vertexAttribPointer(loc.scl, 3, gl.FLOAT, false, stride, 24);
-    gl.vertexAttribDivisor(loc.scl, 1);
-    gl.enableVertexAttribArray(loc.tile);
-    gl.vertexAttribPointer(loc.tile, 3, gl.FLOAT, false, stride, 36);
-    gl.vertexAttribDivisor(loc.tile, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    const stride = VERTEX_STRIDE * 4;
+    const attrib = (location, size, offset) => {
+      if (location < 0) return;
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, stride, offset);
+    };
+    attrib(loc.pos, 3, 0);
+    attrib(loc.nrm, 3, 12);
+    attrib(loc.uv, 2, 24);
+    attrib(loc.tile, 1, 32);
+    attrib(loc.col, 3, 36);
+    attrib(loc.light, 1, 48);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    return { vao, vbo, ebo, count: 0 };
   }
 
-  setupVao(voxelVao, instBuf);
-  setupVao(entityVao, entBuf);
+  function uploadMesh(mesh, verts, indices) {
+    gl.bindVertexArray(mesh.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ebo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(indices), gl.DYNAMIC_DRAW);
+    mesh.count = indices.length;
+  }
 
-  const gridVao = gl.createVertexArray();
-  gl.bindVertexArray(gridVao);
-  const gridBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+  const solidMesh = createMesh();
+  const blendMesh = createMesh();
+  const entityMesh = createMesh();
+
+  const skyVao = gl.createVertexArray();
+  gl.bindVertexArray(skyVao);
+  const skyBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-  const gridUv = gl.getAttribLocation(gridProg, "aUv");
-  gl.enableVertexAttribArray(gridUv);
-  gl.vertexAttribPointer(gridUv, 2, gl.FLOAT, false, 0, 0);
+  const skyPos = gl.getAttribLocation(skyProg, "aPos");
+  if (skyPos >= 0) {
+    gl.enableVertexAttribArray(skyPos);
+    gl.vertexAttribPointer(skyPos, 2, gl.FLOAT, false, 0, 0);
+  }
+  gl.bindVertexArray(null);
 
-  let voxelCount = 0;
   let occupancy = new Map();
   let field = null;
+  let dimension = "overworld";
   let bot = null;
   let others = [];
   // Default follow so gamepad forward always matches what you see on screen
@@ -675,18 +785,9 @@ void main() {
   let lastT = performance.now();
   let picked = null;
 
-  function writeInstances(buffer, rows) {
-    const stride = 12;
-    const data = new Float32Array(rows.length * stride);
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const o = i * stride;
-      for (let j = 0; j < stride; j++) data[o + j] = row[j] ?? (j >= 9 ? -1 : 0);
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-    return rows.length;
-  }
+  // Smoothed render positions (camera + player bodies) so network updates do not jump.
+  const renderBot = { x: 0, y: 0, z: 0, yaw: 0, init: false };
+  const renderPlayers = new Map();
 
   function lx(x) {
     return x - origin[0];
@@ -710,39 +811,100 @@ void main() {
     return true;
   }
 
-  function rebuildVoxelInstances() {
+  function rebuildVoxelMeshes() {
     if (!field) {
-      voxelCount = writeInstances(instBuf, []);
+      uploadMesh(solidMesh, [], []);
+      uploadMesh(blendMesh, [], []);
       return;
     }
-    const rows = [];
+    const solidV = [];
+    const solidI = [];
+    const blendV = [];
+    const blendI = [];
     const cells = field.cells || [];
     const palette = field.palette || [];
+    const opaqueAt = (x, y, z) => {
+      const nm = occupancy.get(`${x},${y},${z}`);
+      return nm ? isOpaqueBlock(nm) : false;
+    };
     for (let i = 0; i + 3 < cells.length; i += 4) {
       const name = palette[cells[i + 3]] || "stone";
       const wx = field.ox + cells[i];
       const wy = field.oy + cells[i + 1];
       const wz = field.oz + cells[i + 2];
-      const rgb = colorOf(name);
+      const kind = blockKind(name);
+      const blend = BLEND_KIND.has(kind);
+      const V = blend ? blendV : solidV;
+      const I = blend ? blendI : solidI;
       const tiles = tilesFor(name);
       const tint = tiles[0] === 0 || tiles[0] === WOOL_TILE;
-      const col = tint ? rgb : [1, 1, 1];
-      rows.push([
-        lx(wx) + 0.5,
-        ly(wy) + 0.5,
-        lz(wz) + 0.5,
-        col[0],
-        col[1],
-        col[2],
-        0.94,
-        0.94,
-        0.94,
-        tiles[0],
-        tiles[1],
-        tiles[2],
-      ]);
+      const col = tint ? colorOf(name) : [1, 1, 1];
+      const aboveSame = occupancy.get(`${wx},${wy + 1},${wz}`) === name;
+      for (const face of FACES) {
+        const [nx, ny, nz] = face.n;
+        const neighbor = occupancy.get(`${wx + nx},${wy + ny},${wz + nz}`);
+        if (neighbor) {
+          if (isOpaqueBlock(neighbor)) continue;
+          if (neighbor === name && !isOpaqueBlock(name)) continue;
+        }
+        const tile = ny > 0 ? tiles[0] : ny < 0 ? tiles[2] : tiles[1];
+        const base = V.length / VERTEX_STRIDE;
+        for (let k = 0; k < 4; k++) {
+          const p = face.v[k];
+          const px = p[0];
+          let py = p[1];
+          const pz = p[2];
+          // Water surface sits slightly below a full block, like in Minecraft.
+          if (kind === "water" && py === 1 && !aboveSame) py = 0.875;
+          // Ambient occlusion from the three neighbours around this face corner.
+          let light = face.shade;
+          let s1 = false;
+          let s2 = false;
+          let corner = false;
+          if (nx === 0) {
+            const sy = py > 0.5 ? 1 : -1;
+            const sz = pz > 0.5 ? 1 : -1;
+            s1 = opaqueAt(wx + nx, wy + ny + sy, wz + nz);
+            s2 = opaqueAt(wx + nx, wy + ny, wz + nz + sz);
+            corner = opaqueAt(wx + nx, wy + ny + sy, wz + nz + sz);
+          } else if (ny === 0) {
+            const sx = px > 0.5 ? 1 : -1;
+            const sz = pz > 0.5 ? 1 : -1;
+            s1 = opaqueAt(wx + nx + sx, wy + ny, wz + nz);
+            s2 = opaqueAt(wx + nx, wy + ny, wz + nz + sz);
+            corner = opaqueAt(wx + nx + sx, wy + ny, wz + nz + sz);
+          } else {
+            const sx = px > 0.5 ? 1 : -1;
+            const sy = py > 0.5 ? 1 : -1;
+            s1 = opaqueAt(wx + nx + sx, wy + ny, wz + nz);
+            s2 = opaqueAt(wx + nx, wy + ny + sy, wz + nz);
+            corner = opaqueAt(wx + nx + sx, wy + ny + sy, wz + nz);
+          }
+          let ao = 3;
+          if (s1 && s2) ao = 0;
+          else ao = 3 - (s1 ? 1 : 0) - (s2 ? 1 : 0) - (corner ? 1 : 0);
+          light *= 0.55 + ao * 0.15;
+          V.push(
+            lx(wx) + px,
+            ly(wy) + py,
+            lz(wz) + pz,
+            nx,
+            ny,
+            nz,
+            FACE_UV[k][0],
+            FACE_UV[k][1],
+            tile,
+            col[0],
+            col[1],
+            col[2],
+            light,
+          );
+        }
+        I.push(base, base + 2, base + 1, base, base + 3, base + 2);
+      }
     }
-    voxelCount = writeInstances(instBuf, rows);
+    uploadMesh(solidMesh, solidV, solidI);
+    uploadMesh(blendMesh, blendV, blendI);
   }
 
   function setField(next) {
@@ -757,6 +919,7 @@ void main() {
       const wz = next.oz + cells[i + 2];
       occupancy.set(`${wx},${wy},${wz}`, name);
     }
+    if (next?.dimension) dimension = String(next.dimension);
     if (next?.entities) {
       const self = next.entities.find((e) => e.kind === "bot");
       if (self) bot = self;
@@ -766,7 +929,7 @@ void main() {
     if (bot) setOriginNear(bot.x, bot.y, bot.z);
     else if (next)
       setOriginNear(next.ox + (next.sx || 0) / 2, next.oy + (next.sy || 0) / 2, next.oz + (next.sz || 0) / 2);
-    rebuildVoxelInstances();
+    rebuildVoxelMeshes();
     const n = occupancy.size;
     if (metaEl) {
       metaEl.textContent = n
@@ -805,7 +968,7 @@ void main() {
     if (predPitch != null && typeof pitchVal === "number") {
       if (Math.abs(predPitch - pitchVal) < 0.25) predPitch = pitchVal;
     }
-    if (setOriginNear(pos.x, pos.y, pos.z) && field) rebuildVoxelInstances();
+    if (setOriginNear(pos.x, pos.y, pos.z) && field) rebuildVoxelMeshes();
     if (!seeded || jump) {
       seedCamera();
       seeded = true;
@@ -985,42 +1148,160 @@ void main() {
     gl.viewport(0, 0, canvas.width, canvas.height);
   }
 
-  function entityRows() {
-    const rows = [];
-    // Hide the local bot body in first-person so the camera isn't inside the capsule
-    if (bot && !(mode === "follow" && person === "first")) {
-      rows.push([
-        lx(bot.x),
-        ly(bot.y) + 0.9,
-        lz(bot.z),
-        0.88,
-        0.69,
-        0.26,
-        0.55,
-        1.8,
-        0.55,
-        -1,
-        -1,
-        -1,
-      ]);
+  function lerpAngle(a, b, k) {
+    let d = b - a;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return a + d * k;
+  }
+
+  function updateSmoothing(dt) {
+    if (bot) {
+      if (!renderBot.init) {
+        renderBot.x = bot.x;
+        renderBot.y = bot.y;
+        renderBot.z = bot.z;
+        renderBot.yaw = bot.yaw ?? 0;
+        renderBot.init = true;
+      } else {
+        const dist = Math.hypot(bot.x - renderBot.x, bot.y - renderBot.y, bot.z - renderBot.z);
+        if (dist > 24) {
+          renderBot.x = bot.x;
+          renderBot.y = bot.y;
+          renderBot.z = bot.z;
+          renderBot.yaw = bot.yaw ?? renderBot.yaw;
+        } else {
+          const k = 1 - Math.exp(-dt * 16);
+          renderBot.x += (bot.x - renderBot.x) * k;
+          renderBot.y += (bot.y - renderBot.y) * k;
+          renderBot.z += (bot.z - renderBot.z) * k;
+          if (typeof bot.yaw === "number") renderBot.yaw = lerpAngle(renderBot.yaw, bot.yaw, k);
+        }
+      }
+    }
+    const seen = new Set();
+    for (const p of others) {
+      const key = p.name || "player";
+      seen.add(key);
+      let state = renderPlayers.get(key);
+      if (!state) {
+        renderPlayers.set(key, { x: p.x, y: p.y, z: p.z, yaw: p.yaw ?? 0 });
+        continue;
+      }
+      const dist = Math.hypot(p.x - state.x, p.y - state.y, p.z - state.z);
+      if (dist > 24) {
+        state.x = p.x;
+        state.y = p.y;
+        state.z = p.z;
+        if (typeof p.yaw === "number") state.yaw = p.yaw;
+      } else {
+        const k = 1 - Math.exp(-dt * 16);
+        state.x += (p.x - state.x) * k;
+        state.y += (p.y - state.y) * k;
+        state.z += (p.z - state.z) * k;
+        if (typeof p.yaw === "number") state.yaw = lerpAngle(state.yaw, p.yaw, k);
+      }
+    }
+    for (const key of renderPlayers.keys()) {
+      if (!seen.has(key)) renderPlayers.delete(key);
+    }
+  }
+
+  function addBox(V, I, px, py, pz, ox, oy, oz, sx, sy, sz, yawRad, color) {
+    const cos = Math.cos(yawRad);
+    const sin = Math.sin(yawRad);
+    for (const face of FACES) {
+      const base = V.length / VERTEX_STRIDE;
+      const [nx, ny, nz] = face.n;
+      const rnx = nx * cos + nz * sin;
+      const rnz = -nx * sin + nz * cos;
+      for (let k = 0; k < 4; k++) {
+        const p = face.v[k];
+        const mx = (p[0] - 0.5) * sx + ox;
+        const my = (p[1] - 0.5) * sy + oy;
+        const mz = (p[2] - 0.5) * sz + oz;
+        const wx = px + mx * cos + mz * sin;
+        const wz = pz - mx * sin + mz * cos;
+        const wy = py + my;
+        V.push(
+          wx,
+          wy,
+          wz,
+          rnx,
+          ny,
+          rnz,
+          FACE_UV[k][0],
+          FACE_UV[k][1],
+          -1,
+          color[0],
+          color[1],
+          color[2],
+          face.shade,
+        );
+      }
+      I.push(base, base + 2, base + 1, base, base + 3, base + 2);
+    }
+  }
+
+  function addPlayerModel(V, I, px, py, pz, yawRad, shirt, pants, skin, hair) {
+    // legs, body, arms, head, hair, eyes — blocky Minecraft-style player
+    addBox(V, I, px, py, pz, -0.125, 0.36, 0, 0.24, 0.68, 0.24, yawRad, pants);
+    addBox(V, I, px, py, pz, 0.125, 0.36, 0, 0.24, 0.68, 0.24, yawRad, pants);
+    addBox(V, I, px, py, pz, 0, 1.02, 0, 0.5, 0.64, 0.26, yawRad, shirt);
+    addBox(V, I, px, py, pz, -0.375, 1.0, 0, 0.23, 0.66, 0.23, yawRad, shirt);
+    addBox(V, I, px, py, pz, 0.375, 1.0, 0, 0.23, 0.66, 0.23, yawRad, shirt);
+    addBox(V, I, px, py, pz, 0, 1.55, 0, 0.5, 0.48, 0.5, yawRad, skin);
+    addBox(V, I, px, py, pz, 0, 1.79, 0, 0.52, 0.08, 0.52, yawRad, hair);
+    addBox(V, I, px, py, pz, -0.12, 1.58, -0.252, 0.09, 0.07, 0.01, yawRad, [0.12, 0.11, 0.16]);
+    addBox(V, I, px, py, pz, 0.12, 1.58, -0.252, 0.09, 0.07, 0.01, yawRad, [0.12, 0.11, 0.16]);
+  }
+
+  function buildEntityMesh() {
+    const V = [];
+    const I = [];
+    // Hide the local bot body in first-person so the camera isn't inside the model
+    if (bot && renderBot.init && !(mode === "follow" && person === "first")) {
+      addPlayerModel(
+        V,
+        I,
+        lx(renderBot.x),
+        ly(renderBot.y),
+        lz(renderBot.z),
+        renderBot.yaw,
+        [0.22, 0.52, 0.86],
+        [0.2, 0.26, 0.5],
+        [0.82, 0.65, 0.52],
+        [0.24, 0.16, 0.1],
+      );
     }
     for (const p of others) {
-      rows.push([
-        lx(p.x),
-        ly(p.y) + 0.9,
-        lz(p.z),
-        0.89,
-        0.29,
-        0.07,
-        0.5,
-        1.7,
-        0.5,
-        -1,
-        -1,
-        -1,
-      ]);
+      const st = renderPlayers.get(p.name || "player");
+      if (!st) continue;
+      addPlayerModel(
+        V,
+        I,
+        lx(st.x),
+        ly(st.y),
+        lz(st.z),
+        st.yaw,
+        [0.86, 0.32, 0.22],
+        [0.3, 0.28, 0.42],
+        [0.82, 0.65, 0.52],
+        [0.16, 0.1, 0.06],
+      );
     }
-    return rows;
+    uploadMesh(entityMesh, V, I);
+  }
+
+  function skyForDimension() {
+    const d = String(dimension || "").toLowerCase();
+    if (d.includes("nether")) {
+      return { top: [0.16, 0.05, 0.05], bottom: [0.38, 0.13, 0.09], fog: [0.34, 0.11, 0.08] };
+    }
+    if (d.includes("end")) {
+      return { top: [0.03, 0.02, 0.06], bottom: [0.13, 0.09, 0.19], fog: [0.11, 0.08, 0.16] };
+    }
+    return { top: [0.28, 0.52, 0.92], bottom: [0.72, 0.85, 1.0], fog: [0.72, 0.85, 1.0] };
   }
 
   function pickBlock() {
@@ -1191,10 +1472,6 @@ void main() {
 
     if (dragging && mode !== "follow") {
       applyLook(event.movementX || 0, event.movementY || 0);
-      // Fallback when movementX is 0 (some mobile browsers)
-      if (!event.movementX && !event.movementY && event.clientX != null) {
-        /* orbit still uses applyLook on free camera yaw/pitch */
-      }
       if (mode === "orbit") {
         mode = "free";
         syncModeButtons();
@@ -1339,9 +1616,10 @@ void main() {
 
   function placeCamera(dt) {
     if (!bot) return;
-    const bx = lx(bot.x);
-    const by = ly(bot.y);
-    const bz = lz(bot.z);
+    const src = renderBot.init ? renderBot : bot;
+    const bx = lx(src.x);
+    const by = ly(src.y);
+    const bz = lz(src.z);
     if (mode === "orbit" && !ownsKeys()) {
       // Slow continuous orbit around the bot (camera only)
       orbitAngle += dt * 0.18;
@@ -1408,95 +1686,103 @@ void main() {
     });
   }
 
+  function drawMesh(mesh) {
+    if (!mesh.count) return;
+    gl.bindVertexArray(mesh.vao);
+    gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
+  }
+
   function draw() {
     try {
-    if (!enabled) {
-      // Idle: no continuous rAF while 3D is off (saves battery / GPU)
-      const fog = [0.04, 0.03, 0.025];
+      if (!enabled) {
+        // Idle: no continuous rAF while 3D is off (saves battery / GPU)
+        gl.clearColor(0.04, 0.03, 0.025, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        if (metaEl) metaEl.textContent = "3D view off";
+        return;
+      }
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now;
+      resize();
+      updateSmoothing(dt);
+      stepFly(dt);
+      placeCamera(dt);
+      picked = pickBlock();
+      if (hudEl) {
+        hudEl.textContent = picked
+          ? `${picked.name}  ${picked.x} ${picked.y} ${picked.z}`
+          : mode === "follow"
+            ? person === "first"
+              ? "1st person · WASD steers the bot"
+              : "3rd person · WASD steers the bot"
+            : flying
+              ? "survey flight"
+              : "click stage to fly · WASD is camera";
+      }
+      if (compassEl) {
+        let deg = ((yaw * 180) / Math.PI) % 360;
+        if (deg < 0) deg += 360;
+        const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+        compassEl.textContent = dirs[Math.round(deg / 45) % 8];
+      }
+
+      const sky = skyForDimension();
+      const fog = sky.fog;
       gl.clearColor(fog[0], fog[1], fog[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      if (metaEl) metaEl.textContent = "3D view off";
-      return;
-    }
-    const now = performance.now();
-    const dt = Math.min(0.05, (now - lastT) / 1000);
-    lastT = now;
-    resize();
-    stepFly(dt);
-    placeCamera(dt);
-    picked = pickBlock();
-    if (hudEl) {
-      hudEl.textContent = picked
-        ? `${picked.name}  ${picked.x} ${picked.y} ${picked.z}`
-        : mode === "follow"
-          ? person === "first"
-            ? "1st person · WASD steers the bot"
-            : "3rd person · WASD steers the bot"
-          : flying
-            ? "survey flight"
-            : "click stage to fly · WASD is camera";
-    }
-    if (compassEl) {
-      let deg = ((yaw * 180) / Math.PI) % 360;
-      if (deg < 0) deg += 360;
-      const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-      compassEl.textContent = dirs[Math.round(deg / 45) % 8];
-    }
 
-    const fog = [0.062, 0.047, 0.035];
-    gl.clearColor(fog[0], fog[1], fog[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);
-    gl.enable(gl.CULL_FACE);
+      // Sky gradient
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+      gl.useProgram(skyProg);
+      gl.uniform3f(skyLoc.top, sky.top[0], sky.top[1], sky.top[2]);
+      gl.uniform3f(skyLoc.bottom, sky.bottom[0], sky.bottom[1], sky.bottom[2]);
+      gl.bindVertexArray(skyVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    const aspect = canvas.width / Math.max(1, canvas.height);
-    const f = forward();
-    const target = [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]];
-    const viewProj = mul(perspective(1.05, aspect, 0.08, 220), lookAt(eye, target, [0, 1, 0]));
-    const fogFar = Math.max(40, radius * 2.4);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
 
-    gl.useProgram(cubeProg);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, atlasTex);
-    gl.uniform1i(loc.atlas, 0);
-    gl.uniform1f(loc.atlasCols, ATLAS_COLS);
-    gl.uniformMatrix4fv(loc.viewProj, false, viewProj);
-    gl.uniform3f(loc.light, -0.35, 0.9, 0.28);
-    gl.uniform3f(loc.cam, eye[0], eye[1], eye[2]);
-    gl.uniform3f(loc.fog, fog[0], fog[1], fog[2]);
-    gl.uniform1f(loc.fogFar, fogFar);
+      const aspect = canvas.width / Math.max(1, canvas.height);
+      const f = forward();
+      const target = [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]];
+      const viewProj = mul(perspective(1.15, aspect, 0.08, 240), lookAt(eye, target, [0, 1, 0]));
+      const fogFar = Math.max(48, radius * 2.2);
 
-    if (voxelCount) {
-      gl.bindVertexArray(voxelVao);
-      gl.drawElementsInstanced(gl.TRIANGLES, cube.idx.length, gl.UNSIGNED_SHORT, 0, voxelCount);
-    }
+      gl.useProgram(meshProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+      gl.uniform1i(loc.atlas, 0);
+      gl.uniform1f(loc.atlasCols, ATLAS_COLS);
+      gl.uniformMatrix4fv(loc.viewProj, false, viewProj);
+      gl.uniform3f(loc.cam, eye[0], eye[1], eye[2]);
+      gl.uniform3f(loc.fog, fog[0], fog[1], fog[2]);
+      gl.uniform1f(loc.fogFar, fogFar);
 
-    const ents = entityRows();
-    if (ents.length) {
-      writeInstances(entBuf, ents);
-      gl.bindVertexArray(entityVao);
-      gl.drawElementsInstanced(gl.TRIANGLES, cube.idx.length, gl.UNSIGNED_SHORT, 0, ents.length);
-    }
+      // Opaque terrain (includes cutout glass and leaves)
+      drawMesh(solidMesh);
 
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
-    gl.useProgram(gridProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(gridProg, "uViewProj"), false, viewProj);
-    gl.uniform3f(
-      gl.getUniformLocation(gridProg, "uOrigin"),
-      bot ? lx(bot.x) : 0,
-      Math.floor(bot ? ly(bot.y) : 0) + 0.02,
-      bot ? lz(bot.z) : 0,
-    );
-    gl.uniform1f(gl.getUniformLocation(gridProg, "uSize"), Math.max(24, radius + 8));
-    gl.uniform3f(gl.getUniformLocation(gridProg, "uCam"), eye[0], eye[1], eye[2]);
-    gl.bindVertexArray(gridVao);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
+      // Players (blocky models, smoothed)
+      buildEntityMesh();
+      drawMesh(entityMesh);
 
-    scheduleDraw();
+      // Translucent terrain (water, ice, portals)
+      if (blendMesh.count) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+        drawMesh(blendMesh);
+        gl.enable(gl.CULL_FACE);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+
+      scheduleDraw();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (metaEl) metaEl.textContent = `draw: ${message}`;
@@ -1513,8 +1799,10 @@ void main() {
       // Drop terrain so memory is free and next enable starts clean
       field = null;
       occupancy = new Map();
-      voxelCount = writeInstances(instBuf, []);
       others = [];
+      uploadMesh(solidMesh, [], []);
+      uploadMesh(blendMesh, [], []);
+      uploadMesh(entityMesh, [], []);
       if (metaEl) metaEl.textContent = "3D view off";
       // one clear frame
       scheduleDraw();

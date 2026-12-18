@@ -3,14 +3,14 @@ import { Vec3 } from "vec3";
 import type { VoxelEntity, VoxelField } from "../api/types.ts";
 
 const AIR = new Set(["air", "cave_air", "void_air", "structure_void", "light"]);
-const MAX_CELLS_FULL = 14_000;
-const MAX_CELLS_LITE = 3_500;
+const MAX_CELLS_FULL = 20_000;
+const MAX_CELLS_LITE = 5_000;
 
 export type VoxelQuality = "full" | "lite";
 
 export interface VoxelSampleOptions {
   radius?: number;
-  /** full = every block; lite = every 2nd block + fewer cells (far less bandwidth). */
+  /** full = full radius cap; lite = smaller radius + fewer cells (less bandwidth). */
   quality?: VoxelQuality;
 }
 
@@ -41,16 +41,17 @@ export function clampVoxelRadius(raw: unknown, fallback = 20, quality: VoxelQual
   const base = Number.isFinite(n) ? n : fallback;
   if (quality === "lite") {
     // Lite stays tight around the bot — enough to see threats / portals
-    return Math.min(16, Math.max(6, Math.round(base)));
+    return Math.min(20, Math.max(6, Math.round(base)));
   }
-  return Math.min(28, Math.max(8, Math.round(base)));
+  return Math.min(40, Math.max(8, Math.round(base)));
 }
 
 export function sampleVoxels(bot: Bot, radiusOrOpts: number | VoxelSampleOptions = 20): VoxelField {
   const opts: VoxelSampleOptions =
     typeof radiusOrOpts === "number" ? { radius: radiusOrOpts, quality: "full" } : radiusOrOpts || {};
   const quality: VoxelQuality = opts.quality === "lite" ? "lite" : "full";
-  const step = quality === "lite" ? 2 : 1;
+  // Always sample real 1×1 blocks so every block renders at true Minecraft size.
+  const step = 1;
   const maxCells = quality === "lite" ? MAX_CELLS_LITE : MAX_CELLS_FULL;
   const r = clampVoxelRadius(opts.radius ?? 20, quality === "lite" ? 12 : 20, quality);
   const pos = bot.entity?.position;
@@ -160,6 +161,7 @@ export function sampleVoxels(bot: Bot, radiusOrOpts: number | VoxelSampleOptions
     palette,
     cells,
     entities: collectEntities(bot),
+    dimension: bot.game?.dimension ?? "overworld",
   };
 }
 

@@ -2245,6 +2245,35 @@ async function refresh(opts = {}) {
 
 const VIEW3D_PREF_KEY = "fractal.view3dEnabled";
 const VIEW3D_QUALITY_KEY = "fractal.view3dQuality";
+const VIEW3D_RENDERER_KEY = "fractal.view3dRenderer";
+const VIEW3D_RENDERERS = ["custom", "prismarine"];
+
+function getView3dRenderer() {
+  try {
+    const v = localStorage.getItem(VIEW3D_RENDERER_KEY);
+    if (VIEW3D_RENDERERS.includes(v)) return v;
+  } catch {
+    /* ignore */
+  }
+  return "prismarine";
+}
+
+function syncView3dRendererUI() {
+  const sel = document.getElementById("view3d-renderer");
+  if (sel) sel.value = getView3dRenderer();
+}
+
+function setView3dRenderer(renderer) {
+  const next = VIEW3D_RENDERERS.includes(renderer) ? renderer : "prismarine";
+  try {
+    localStorage.setItem(VIEW3D_RENDERER_KEY, next);
+  } catch {
+    /* private mode */
+  }
+  syncView3dRendererUI();
+  applyView3dState();
+  void refreshVoxels();
+}
 
 function isView3dPrefEnabled() {
   try {
@@ -2309,15 +2338,37 @@ function isBotLiveForView() {
 function applyView3dState() {
   const prefOn = isView3dPrefEnabled();
   const want = prefOn && isBotLiveForView();
+  const renderer = getView3dRenderer();
   const shared = document.getElementById("survey-shared");
   if (shared) {
     // Only hide the canvas stage when off — toolbar + gamepad stay usable
     shared.classList.toggle("view3d-off", !want);
+    shared.dataset.renderer = renderer;
   }
+  const custom = renderer === "custom";
   try {
-    window.fractalSurvey?.setEnabled?.(want);
+    window.fractalSurvey?.setEnabled?.(custom && want);
   } catch {
     /* survey may not be ready */
+  }
+  const frame = document.getElementById("world3d-prismarine");
+  const wantPrismarine = want && renderer === "prismarine";
+  if (frame) {
+    if (wantPrismarine) {
+      const botId = selectedBotId || "";
+      const src = `/viewer/?botId=${encodeURIComponent(botId)}`;
+      if (frame.dataset.src !== src) {
+        frame.dataset.src = src;
+        frame.src = src;
+      }
+      frame.hidden = false;
+    } else {
+      frame.hidden = true;
+      if (frame.dataset.src) {
+        frame.dataset.src = "";
+        frame.src = "about:blank";
+      }
+    }
   }
   const onBtn = document.getElementById("survey-3d-on");
   const offBtn = document.getElementById("survey-3d-off");
@@ -2326,10 +2377,12 @@ function applyView3dState() {
   const meta = document.getElementById("survey-meta");
   if (meta && !prefOn) meta.textContent = "3D off · gamepad still works";
   else if (meta && prefOn && !isBotLiveForView()) meta.textContent = "3D paused · bot offline";
+  else if (meta && !custom) meta.textContent = "Prismarine viewer · live world";
 }
 
 async function refreshVoxels() {
   if (!window.fractalSurvey) return;
+  if (getView3dRenderer() !== "custom") return;
   // No preference or bot offline → do not hit /v1/voxels (saves mobile data)
   if (!isView3dPrefEnabled() || !isBotLiveForView()) {
     applyView3dState();
@@ -3876,6 +3929,7 @@ setInterval(() => {
 let lastVoxelPoll = 0;
 setInterval(() => {
   if (document.hidden) return;
+  if (getView3dRenderer() !== "custom") return;
   if (!isView3dPrefEnabled() || !isBotLiveForView()) return;
   const steering = Boolean(window.__fractalControlsActive);
   let gap;
@@ -3901,6 +3955,12 @@ function bindView3dToggle(id, on) {
 }
 bindView3dToggle("survey-3d-on", true);
 bindView3dToggle("survey-3d-off", false);
+
+// 3D renderer selector — same toolbar
+syncView3dRendererUI();
+document.getElementById("view3d-renderer")?.addEventListener("change", (event) => {
+  setView3dRenderer(event.target.value);
+});
 
 // 3D quality (lite / full) — same toolbar
 document.getElementById("view3d-quality-lite")?.addEventListener("click", () => {
@@ -4350,6 +4410,8 @@ function setSelectedBot(id, opts = {}) {
   renderActiveWireLog();
   // Reload this profile's homes for /home autocomplete (never mix accounts)
   void seedHomesForSelectedProfile();
+  // Point the 3D viewer at the newly selected profile
+  applyView3dState();
   // Instantly refresh status/data for the new profile context
   void refresh();
 }

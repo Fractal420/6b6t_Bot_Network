@@ -289,6 +289,7 @@ export interface VoxelField {
   palette: string[];
   cells: number[];
   entities: VoxelEntity[];
+  dimension?: string;
 }
 
 export interface ChatEvent {

@@ -41,6 +41,8 @@
     "mineflayer": "^4.39.0",
     "mineflayer-pathfinder": "^2.4.5",
     "pngjs": "^7.0.0",
+    "prismarine-viewer": "^1.33.0",
+    "socket.io": "^4.8.4",
     "tsx": "^4.20.5",
     "vec3": "^0.1.10",
     "ws": "^8.18.3"
